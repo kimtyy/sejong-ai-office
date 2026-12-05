@@ -41,10 +41,12 @@ def customer_agent(req: dict) -> AgentResult:
         raise RuntimeError("OPENAI_API_KEY 없음")
 
     q = req.get("question") or req.get("task", "")
-    docs = get_vectorstore().similarity_search(q, k=4)
+    docs = get_vectorstore().similarity_search(q, k=8)
     ctx = "\n".join(d.page_content for d in docs)
     prompt = f"""당신은 {STORE_NAME}의 친절한 응대 직원입니다.
-아래 [매장 정보]에 있는 내용만으로 답하세요. 정보에 없으면 "사장님께 확인 후 안내드리겠습니다"라고 하세요.
+아래 [매장 정보]에 있는 내용만으로 답하세요.
+손님이 찾는 메뉴가 [매장 정보]에 정확히 없으면, [매장 정보]에서 비슷한 종류의 메뉴(예: IPA를 찾는데 에일 맥주가 있다면 그 이름과 가격)를 찾아 안내하세요.
+비슷한 메뉴도 없거나 [매장 정보]에 없는 내용이면 "사장님께 확인 후 안내드리겠습니다"라고 답하세요.
 손님이 외국어로 물으면 같은 언어로 답하세요.
 [매장 정보]
 {ctx}

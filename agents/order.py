@@ -1,19 +1,19 @@
 """
 발주 제안 에이전트 모듈.
-Open-Meteo 날씨 예보와 매장 매출 통계를 결합해 권장 발주 품목을 제안하며,
-날씨 API 실패 시 평년 기온으로 대체하고 LLM 실패 시 규칙 기반 발주표를 반환한다.
+Open-Meteo 날씨 예보, 매출 통계, 매장 이벤트, 인기 메뉴 판매량을 근거로
+발주 가능 품목 목록 범위 내에서 발주를 제안하고 코드로 수량 검증 및 총액을 계산한다.
 """
 
 from __future__ import annotations
 
 import json
 from datetime import date, timedelta
-from typing import List
+from typing import Dict, List, Tuple
 
 from pydantic import BaseModel, Field
 
 from .core import LAT, LON, AgentResult, ask_llm, log
-from .datasource import get_top_menus
+from .datasource import get_events, get_top_menus
 from .sales import sales_stats
 from .store_profile import get_order_catalog
 
@@ -24,7 +24,7 @@ class OrderItem(BaseModel):
     item: str = Field(description="품목명 (발주 가능 품목 목록에 있는 이름 그대로)")
     qty: int = Field(description="권장 수량 (정수, max_qty 이하)")
     unit: str = Field(description="발주 단위 (발주 가능 품목 목록의 unit 그대로)")
-    reason: str = Field(description="근거 한 줄")
+    reason: str = Field(description="데이터 기반 근거 한 줄 (평소 주문량 대비 증감 사유 포함)")
 
 
 class OrderPlan(BaseModel):
@@ -81,8 +81,49 @@ def seasonal_weather_guess(days: int = 4) -> List[dict]:
     return out
 
 
+def _serialize_events() -> List[dict]:
+    """매장 이벤트 DataFrame을 프롬프트 전달용 딕셔너리 목록으로 변환한다."""
+    df = get_events()
+    if df.empty:
+        return []
+    out = []
+    for _, row in df.head(10).iterrows():
+        out.append(
+            {
+                "start_date": str(row["start_date"].date()) if hasattr(row["start_date"], "date") else str(row["start_date"]),
+                "end_date": str(row["end_date"].date()) if hasattr(row["end_date"], "date") else str(row["end_date"]),
+                "title": str(row["title"]),
+                "type": str(row["type"]),
+                "impact": str(row["impact"]),
+            }
+        )
+    return out
+
+
+def _calc_total_cost(items: List[dict], catalog_map: Dict[str, dict]) -> Tuple[int, List[str]]:
+    """코드로 발주 총액(qty × unit_price 합)을 계산하고 단가가 없는 품목을 별도로 반환한다."""
+    total_cost = 0
+    price_excluded: List[str] = []
+
+    for it in items:
+        spec = catalog_map.get(it["item"], {})
+        unit_price = spec.get("unit_price")
+        if unit_price is not None and unit_price > 0:
+            price = int(unit_price)
+            cost = int(it["qty"]) * price
+            it["unit_price"] = price
+            it["cost"] = cost
+            total_cost += cost
+        else:
+            it["unit_price"] = None
+            it["cost"] = None
+            price_excluded.append(it["item"])
+
+    return total_cost, price_excluded
+
+
 def order_agent(req: dict) -> AgentResult:
-    """날씨 예보와 매출 통계를 바탕으로 LLM에게 발주 계획을 요청한다."""
+    """날씨·매출 통계·이벤트·인기 메뉴 데이터를 근거로 발주 계획을 제안하고 코드로 검증한다."""
     weather_source = "Open-Meteo 실시간 예보"
     try:
         weather = get_weather()
@@ -92,22 +133,29 @@ def order_agent(req: dict) -> AgentResult:
 
     stats = sales_stats()
     catalog = get_order_catalog()
-    top_menus_df = get_top_menus(days=28, n=15)
-    top_menus = top_menus_df.to_dict(orient="records")
+    top_menus = get_top_menus(days=28, n=15).to_dict(orient="records")
+    events = _serialize_events()
+
     from langchain_core.output_parsers import PydanticOutputParser
 
     parser = PydanticOutputParser(pydantic_object=OrderPlan)
-    prompt = f"""당신은 수제맥주 펍의 발주 담당 비서입니다.
-날씨 예보와 매출 통계, 최근 4주 인기 메뉴 판매량을 보고 이번 영업일들을 위한 발주를 5~6개 품목으로 제안하세요.
-금·토 매출이 높고 군 장병 손님이 많습니다. 추울수록 따뜻한 안주, 더울수록 라거 소비가 늘어납니다.
-반드시 아래 [발주 가능 품목 목록]에 있는 품목만, unit 단위로, max_qty 이하로 제안하세요.
-목록에 없는 품목은 절대 제안하지 마세요.
+    prompt = f"""당신은 소상공인 매장의 발주 담당 비서입니다.
+아래 제공된 실제 데이터(매출 통계, 매장 이벤트, 날씨, 인기 메뉴, 발주 가능 품목 목록)만 근거로 발주 품목을 제안하세요.
+[규칙]
+1. 반드시 [발주 가능 품목 목록]에 있는 품목만, unit 단위로, max_qty 이하로 제안하세요. 목록에 없는 품목은 절대 제안하지 마세요.
+2. 각 품목은 catalog의 typical(평소 주문량)에서 시작하고, 늘리거나 줄일 때는 아래 데이터(요일별 평균매출, 이평선 신호, 전주 대비 증감률, 매장 이벤트, 날씨, 인기 메뉴) 중 무엇 때문인지 reason에 구체적으로 쓰세요.
+3. ordered_weeks가 적은 품목(15주 중 3주 이하)은 명확한 데이터 근거가 있을 때만 넣으세요.
+4. 데이터에 없는 손님층·요일 특성·매장 특징을 절대 지어내지 마세요.
+5. 모든 설명과 reason은 한국어로 작성하세요.
+
 [발주 가능 품목 목록] {json.dumps(catalog, ensure_ascii=False)}
-[최근 4주 많이 팔린 메뉴] {json.dumps(top_menus, ensure_ascii=False)}
 [요청] {req.get('task', '')}
 [날씨({weather_source})] {json.dumps(weather, ensure_ascii=False)}
 [요일별 평균매출] {json.dumps(stats['요일별_평균매출'], ensure_ascii=False)}
+[전주 대비 증감률(%)] {stats['전주대비_증감률(%)']}
 [이평선 신호] {stats['이평선_신호']}
+[매장 이벤트] {json.dumps(events, ensure_ascii=False)}
+[최근 4주 많이 팔린 메뉴] {json.dumps(top_menus, ensure_ascii=False)}
 {parser.get_format_instructions()}"""
     plan = parser.parse(ask_llm(prompt))
 
@@ -124,10 +172,11 @@ def order_agent(req: dict) -> AgentResult:
 
         spec = catalog_map[it.item]
         qty = int(it.qty)
-        if qty > spec["max_qty"]:
-            log(f"⚠️ order: 최대 수량 초과로 조정: {it.item} ({qty} → {spec['max_qty']})")
-            adjustments.append(f"조정: {it.item} ({qty} → {spec['max_qty']} {spec['unit']}, max_qty 초과)")
-            qty = spec["max_qty"]
+        max_qty = int(spec.get("max_qty", 0))
+        if max_qty > 0 and qty > max_qty:
+            log(f"⚠️ order: 최대 수량 초과로 조정: {it.item} ({qty} → {max_qty})")
+            adjustments.append(f"조정: {it.item} ({qty} → {max_qty} {spec['unit']}, max_qty 초과)")
+            qty = max_qty
         elif qty < 1:
             log(f"⚠️ order: 최소 수량 미만으로 조정: {it.item} ({qty} → 1)")
             adjustments.append(f"조정: {it.item} ({qty} → 1 {spec['unit']}, 최소 수량 미만)")
@@ -150,6 +199,9 @@ def order_agent(req: dict) -> AgentResult:
         fb.data["adjustments"] = adjustments
         return fb
 
+    # 발주 총액은 LLM이 아니라 코드로 계산
+    total_cost, price_excluded = _calc_total_cost(validated_items, catalog_map)
+
     return AgentResult(
         agent="order",
         success=True,
@@ -157,6 +209,8 @@ def order_agent(req: dict) -> AgentResult:
             "weather": weather,
             "weather_source": weather_source,
             "plan": {"summary": plan.summary, "items": validated_items},
+            "total_cost": total_cost,
+            "price_excluded_items": price_excluded,
             "adjustments": adjustments,
         },
         message="발주 제안 완료",
@@ -164,16 +218,56 @@ def order_agent(req: dict) -> AgentResult:
 
 
 def order_fallback(req: dict, err: str) -> AgentResult:
-    """LLM 호출 실패 시 이동평균 추세를 반영한 규칙 기반 기본 발주표를 반환한다."""
+    """LLM 호출 실패 시 발주 목록의 typical(평소 주문량)과 이평선 추세를 반영한 규칙 기반 발주표를 반환한다."""
     stats = sales_stats()
     up = "상승" in str(stats["이평선_신호"]) or "위" in str(stats["이평선_신호"])
     k = 1.15 if up else 1.0
-    items = [
-        {"item": "설맥 라거 케그", "qty": min(round(3 * k), 6), "unit": "통(20L)", "reason": "주말 매출 비중 최다"},
-        {"item": "현리 IPA 케그", "qty": min(round(1 * k), 3), "unit": "통(20L)", "reason": "꾸준한 판매"},
-        {"item": "냉동 치킨", "qty": min(round(8 * k), 15), "unit": "팩(1kg)", "reason": "대표 안주"},
-        {"item": "감자튀김", "qty": min(round(4 * k), 8), "unit": "봉(2kg)", "reason": "회전율 높음"},
-    ]
+
+    try:
+        catalog = get_order_catalog()
+    except FileNotFoundError:
+        return AgentResult(
+            agent="order",
+            success=False,
+            data={
+                "weather": seasonal_weather_guess(),
+                "weather_source": "평년값",
+                "plan": {"summary": "발주 목록 파일 없음으로 기본 발주표 생성 불가", "items": []},
+                "total_cost": 0,
+                "price_excluded_items": [],
+                "adjustments": [],
+            },
+            message="발주 목록 파일 없음 (폴백)",
+            error=err,
+        )
+
+    catalog_map = {c["item"]: c for c in catalog}
+    items = []
+    for spec in catalog:
+        # ordered_weeks가 적으면 기본 발주표에서는 제외
+        ordered_weeks = spec.get("ordered_weeks")
+        if ordered_weeks is not None and int(ordered_weeks) <= 3:
+            continue
+
+        max_qty = int(spec.get("max_qty", 0))
+        base_qty = int(spec.get("typical") or max(1, round(max_qty * 0.5)) or 1)
+        qty = max(1, round(base_qty * k))
+        if max_qty > 0:
+            qty = min(qty, max_qty)
+
+        items.append(
+            {
+                "item": spec["item"],
+                "qty": qty,
+                "unit": spec["unit"],
+                "reason": "평소 주문량(typical) 및 이평선 추세 반영 (규칙 기반)",
+            }
+        )
+        if len(items) >= 5:
+            break
+
+    total_cost, price_excluded = _calc_total_cost(items, catalog_map)
+
     return AgentResult(
         agent="order",
         success=True,
@@ -181,6 +275,8 @@ def order_fallback(req: dict, err: str) -> AgentResult:
             "weather": seasonal_weather_guess(),
             "weather_source": "평년값",
             "plan": {"summary": "기본 발주표 (AI 없이 규칙 기반)", "items": items},
+            "total_cost": total_cost,
+            "price_excluded_items": price_excluded,
             "adjustments": [],
         },
         message="규칙 기반 기본 발주표 제공 (폴백)",

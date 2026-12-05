@@ -21,7 +21,7 @@ def main() -> None:
     print("=" * 60)
     print("1. run_agent('order')")
     print("=" * 60)
-    res_order = run_agent("order", {"task": "이번 주말 영업 대비 발주 품목을 제안해줘"})
+    res_order = run_agent("order", {"task": "이번 주 목요일 풍원식품 주류 발주를 제안해줘"})
     summary_rows.append(("order", res_order.success, res_order.used_fallback, res_order.message))
     print(f"success={res_order.success} | used_fallback={res_order.used_fallback} | message={res_order.message}")
     if res_order.data:
@@ -32,6 +32,12 @@ def main() -> None:
         print(f"\n[발주 요약] {plan.get('summary')}")
         print("[발주 품목 표]")
         print(pd.DataFrame(plan.get("items", [])).to_string(index=False))
+        total_cost = res_order.data.get("total_cost")
+        if total_cost is not None:
+            print(f"\n[예상 발주 총액] {total_cost:,}원")
+        excluded = res_order.data.get("price_excluded_items", [])
+        if excluded:
+            print(f"[단가 미등록으로 총액 제외 품목] {', '.join(excluded)}")
         adjustments = res_order.data.get("adjustments", [])
         print("\n[검증으로 제거/조정된 품목]")
         if adjustments:
@@ -47,7 +53,7 @@ def main() -> None:
     res_content = run_agent(
         "content",
         {
-            "task": "이번 주말 군 장병 할인과 대표 메뉴 홍보 콘텐츠를 만들어줘",
+            "task": "이번 주말 대표 메뉴 홍보 콘텐츠를 만들어줘",
             "context": {"order": (res_order.data or {}).get("plan", {}).get("summary", "")},
         },
     )
@@ -63,6 +69,8 @@ def main() -> None:
             print(f"  {idx}. {line}")
         image_prompt = res_content.data.get("image_prompt", "")
         print(f"\n[image_prompt] {image_prompt}")
+        warnings = res_content.data.get("warnings", [])
+        print(f"\n[warnings] {warnings if warnings else '없음'}")
 
     # 3. 홍보 이미지 에이전트 (image)
     print("\n" + "=" * 60)
