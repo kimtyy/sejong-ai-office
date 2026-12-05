@@ -7,7 +7,7 @@ from .content import PromoContent, content_agent, content_fallback
 from .core import AgentResult, ask_llm, has_api_key, log, safe_execute
 from .customer import customer_agent, customer_fallback, get_vectorstore
 from .data import DATA, MENU_FAQ, ORDER_CATALOG, make_sample_data, set_data
-from .datasource import clear_cache, current_mode, get_daily, get_events, get_purchases, get_top_menus
+from .datasource import clear_cache, current_mode, get_daily, get_events, get_liquor_orders, get_purchases, get_top_menus
 from .image import IMAGE_MODEL, image_agent, image_fallback
 from .order import OrderItem, OrderPlan, get_weather, order_agent, order_fallback, seasonal_weather_guess
 from .registry import REGISTRY, run_agent
@@ -30,6 +30,7 @@ __all__ = [
     "current_mode",
     "get_daily",
     "get_events",
+    "get_liquor_orders",
     "get_purchases",
     "get_top_menus",
     "sales_stats",

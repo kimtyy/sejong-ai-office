@@ -54,26 +54,36 @@ def _extract_menu_section(info_text: str) -> str:
     return "\n".join(collected).strip()
 
 
+def build_customer_context(question: str) -> str:
+    """RAG 검색 결과(정책·운영 정보)와 [메뉴] 섹션 전체를 합친 최종 컨텍스트를 만든다."""
+    docs = get_vectorstore().similarity_search(question, k=6)
+    rag_ctx = "\n".join(d.page_content for d in docs)
+
+    # 영어 질문(IPA 등)도 한글 메뉴 전체를 놓치지 않도록 [메뉴] 섹션을 항상 함께 제공
+    menu_ctx = _extract_menu_section(get_store_info())
+    return f"[관련 매장·정책 정보(RAG)]\n{rag_ctx}\n\n[매장 전체 메뉴]\n{menu_ctx}" if menu_ctx else rag_ctx
+
+
 def customer_agent(req: dict) -> AgentResult:
     """손님 질문과 유사한 매장 정보를 검색(RAG)하고 [메뉴] 섹션 전체를 함께 참고해 답변한다."""
     if not has_api_key():
         raise RuntimeError("OPENAI_API_KEY 없음")
 
     q = req.get("question") or req.get("task", "")
-    docs = get_vectorstore().similarity_search(q, k=6)
-    rag_ctx = "\n".join(d.page_content for d in docs)
-
-    # 영어 질문(IPA 등)도 한글 메뉴 전체를 놓치지 않도록 [메뉴] 섹션을 항상 함께 제공
-    menu_ctx = _extract_menu_section(get_store_info())
-    ctx = f"[관련 매장·정책 정보(RAG)]\n{rag_ctx}\n\n[매장 전체 메뉴]\n{menu_ctx}" if menu_ctx else rag_ctx
+    ctx = build_customer_context(q)
 
     prompt = f"""당신은 {STORE_NAME}의 친절한 응대 직원입니다.
-아래 [매장 정보]에 있는 내용만으로 답하세요.
-손님이 찾는 메뉴가 [매장 정보]에 정확히 없으면, [매장 전체 메뉴]에서 비슷한 종류의 메뉴(예: IPA를 찾는데 에일 맥주가 있다면 그 이름과 가격)를 찾아 안내하세요.
-비슷한 메뉴도 없거나 [매장 정보]에 없는 내용이면 "사장님께 확인 후 안내드리겠습니다"라고 답하세요.
-손님이 외국어로 물으면 같은 언어로 답하세요.
-[매장 정보]
+아래 [관련 매장·정책 정보(RAG)]와 [매장 전체 메뉴]를 근거로 친절하고 정확하게 답하세요.
+
+[응대 규칙]
+1. 손님이 맥주·주류 종류(IPA, 에일, 라거, 흑맥주, 하이볼 등)를 물으면, 정확히 같은 메뉴가 없어도 [매장 전체 메뉴]에서 같은 계열(예: IPA/에일 문의 → 에일 맥주)을 찾아 "○○는 없고, 대신 △△(가격)가 있어요" 형태로 자연스럽게 안내하세요. ("죄송하지만 ~는 없지만"처럼 접속어가 겹치는 어색한 표현은 쓰지 마세요.)
+2. 같은 계열도 없으면 [매장 전체 메뉴]의 주류 메뉴 중 판매 중인 맥주 종류와 가격을 안내하세요.
+3. 다른 음식·안주 문의도 정확히 같은 메뉴가 없으면 [매장 전체 메뉴]에서 비슷한 메뉴와 가격을 안내하세요.
+4. "사장님께 확인 후 안내드리겠습니다"는 [관련 매장·정책 정보(RAG)]와 [매장 전체 메뉴] 어디에도 근거가 전혀 없을 때만 쓰세요.
+5. 손님이 외국어로 물으면 같은 언어로 답하세요.
+
 {ctx}
+
 [손님 질문] {q}"""
     answer = ask_llm(prompt)
     return AgentResult(

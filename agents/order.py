@@ -11,10 +11,11 @@ import re
 from datetime import date, timedelta
 from typing import Dict, List, Optional, Tuple
 
+import pandas as pd
 from pydantic import BaseModel, Field
 
 from .core import LAT, LON, AgentResult, ask_llm, log
-from .datasource import get_events, get_top_menus
+from .datasource import get_events, get_liquor_orders, get_purchases, get_top_menus
 from .sales import sales_stats
 from .store_profile import get_order_catalog
 
@@ -128,6 +129,78 @@ def _is_frequent_item(spec: dict) -> bool:
     return cnt >= (total / 2)
 
 
+def _get_recent_alcohol_weekly_avg(weeks: int = 8) -> Optional[int]:
+    """최근 N주 동안 category='alcohol' 매입의 주별 합계 평균을 계산한다."""
+    purchases = get_purchases()
+    if purchases.empty:
+        return None
+    alc = purchases[purchases["category"] == "alcohol"].copy()
+    if alc.empty:
+        return None
+    end_date = alc["date"].max()
+    start_date = end_date - pd.Timedelta(days=weeks * 7 - 1)
+    recent = alc[(alc["date"] >= start_date) & (alc["date"] <= end_date)]
+    if recent.empty:
+        return None
+    weekly_sums = recent.groupby(recent["date"].dt.to_period("W"))["amount"].sum()
+    if weekly_sums.empty:
+        return None
+    return int(round(float(weekly_sums.mean())))
+
+
+def _get_liquor_order_history(max_orders: int = 8) -> Tuple[Optional[int], str, List[dict], Optional[dict]]:
+    """liquor_order_items에서 최근 8회 발주 평균과 최근 2회 발주 내역을 가져온다.
+    조회 실패 시 purchases 기반으로 대체하고 참고용 기준 문구를 반환한다.
+    """
+    try:
+        df = get_liquor_orders()
+        if not df.empty:
+            by_date = df.groupby("date")["amount"].sum().sort_index()
+            recent_dates = by_date.tail(max_orders)
+            avg = int(round(float(recent_dates.mean())))
+            basis = "부가세 포함, 보증금 제외"
+
+            # 최근 발주 2회(최신순) 상세 구성
+            last_two_dates = list(by_date.tail(2).index)[::-1]
+            recent_two: List[dict] = []
+            for dt in last_two_dates:
+                sub = df[df["date"] == dt]
+                items = [
+                    {
+                        "name": str(r["name"]),
+                        "quantity": int(r["quantity"]),
+                        "amount": int(round(float(r["amount"]))),
+                    }
+                    for _, r in sub.iterrows()
+                ]
+                recent_two.append(
+                    {
+                        "date": str(dt.date()) if hasattr(dt, "date") else str(dt)[:10],
+                        "items": items,
+                        "total": int(round(float(sub["amount"].sum()))),
+                    }
+                )
+            last_order = recent_two[0] if recent_two else None
+            return avg, basis, recent_two, last_order
+    except Exception as e:  # noqa: BLE001
+        log(f"⚠️ order: liquor_order_items 조회 실패 → purchases 기준으로 대체 ({type(e).__name__})")
+
+    fallback_avg = _get_recent_alcohol_weekly_avg(weeks=max_orders)
+    return fallback_avg, "(부가세 제외·보증금 차감, 참고용)", [], None
+
+
+def _evaluate_cost_warning(total_cost: int, recent_weekly_avg: Optional[int]) -> Optional[str]:
+    """발주 총액이 최근 8회 발주 평균의 130%를 넘으면 경고 문구를 생성하고 로그를 남긴다."""
+    if not recent_weekly_avg or recent_weekly_avg <= 0:
+        return None
+    if total_cost > recent_weekly_avg * 1.3:
+        over_pct = round((total_cost / recent_weekly_avg - 1) * 100)
+        warning = f"평소(주 평균 {recent_weekly_avg:,}원)보다 {over_pct}% 많음"
+        log(f"⚠️ order: 발주 총액 경고 — {warning} (제안 총액 {total_cost:,}원)")
+        return warning
+    return None
+
+
 def _calc_total_cost(items: List[dict], catalog_map: Dict[str, dict]) -> Tuple[int, List[str]]:
     """코드로 발주 총액(qty × unit_price 합)을 계산하고 단가가 없는 품목을 별도로 반환한다."""
     total_cost = 0
@@ -164,22 +237,27 @@ def order_agent(req: dict) -> AgentResult:
     top_menus = get_top_menus(days=28, n=15).to_dict(orient="records")
     events = _serialize_events()
     frequent_items = [c["item"] for c in catalog if _is_frequent_item(c)]
+    recent_weekly_avg, avg_basis, recent_two_orders, last_order = _get_liquor_order_history(max_orders=8)
+    avg_text = f"{recent_weekly_avg:,}원 ({avg_basis})" if recent_weekly_avg is not None else "산출 불가"
 
     from langchain_core.output_parsers import PydanticOutputParser
 
     parser = PydanticOutputParser(pydantic_object=OrderPlan)
     prompt = f"""당신은 소상공인 매장의 발주 담당 비서입니다.
-아래 제공된 실제 데이터(매출 통계, 매장 이벤트, 날씨, 인기 메뉴, 발주 가능 품목 목록)만 근거로 발주 품목을 제안하세요.
+아래 제공된 실제 데이터(매출 통계, 매장 이벤트, 날씨, 인기 메뉴, 최근 발주 내역, 발주 가능 품목 목록)만 근거로 발주 품목을 제안하세요.
 [규칙]
 1. 반드시 [발주 가능 품목 목록]에 있는 품목만, unit 단위로, max_qty 이하로 제안하세요. 목록에 없는 품목은 절대 제안하지 마세요.
-2. 각 품목은 catalog의 typical(평소 주문량)에서 시작하고, 늘리거나 줄일 때는 아래 데이터(요일별 평균매출, 이평선 신호, 전주 대비 증감률, 매장 이벤트, 날씨, 인기 메뉴) 중 무엇 때문인지 reason에 구체적으로 쓰세요.
+2. 각 품목은 catalog의 typical(평소 주문량)과 [최근 발주 2회 내역]을 기준으로 삼고, 지난 발주와 비교해 수량을 늘리거나 줄인 이유(요일별 평균매출, 이평선 신호, 전주 대비 증감률, 매장 이벤트, 날씨, 인기 메뉴 등)를 reason에 구체적으로 쓰세요.
 3. 절반 이상 주문한 자주 주문 품목([자주 주문 기본 품목])은 데이터상 줄일 이유가 없으면 typical 수량으로 기본 포함하세요. 만약 자주 주문 품목을 빼는 경우에는 summary나 근거에 그 이유를 명확히 적으세요.
-4. ordered_weeks가 적은 품목(15주 중 3주 이하)은 명확한 데이터 근거가 있을 때만 넣으세요.
-5. 데이터에 없는 손님층·요일 특성·매장 특징을 절대 지어내지 마세요.
-6. 모든 설명과 reason은 한국어로 작성하세요.
+4. ordered_weeks가 전체 기간(15주)의 절반 미만인 품목은 기본 포함하지 마세요. 재고가 떨어질 명확한 데이터 근거가 있을 때만 포함하세요.
+5. 발주 총액이 [최근 8회 주류 발주 평균]과 비슷하도록 수량을 조정하세요. 평균을 크게 넘길 경우 그 이유를 reason에 명확히 쓰세요.
+6. 데이터에 없는 손님층·요일 특성·매장 특징을 절대 지어내지 마세요.
+7. 모든 설명과 reason은 한국어로 작성하세요.
 
 [발주 가능 품목 목록] {json.dumps(catalog, ensure_ascii=False)}
 [자주 주문 기본 품목 (절반 이상 주문)] {json.dumps(frequent_items, ensure_ascii=False)}
+[최근 8회 주류 발주 평균] {avg_text}
+[최근 발주 2회 내역] {json.dumps(recent_two_orders, ensure_ascii=False)}
 [요청] {req.get('task', '')}
 [날씨({weather_source})] {json.dumps(weather, ensure_ascii=False)}
 [요일별 평균매출] {json.dumps(stats['요일별_평균매출'], ensure_ascii=False)}
@@ -236,8 +314,9 @@ def order_agent(req: dict) -> AgentResult:
     if missing_frequent:
         log(f"⚠️ order: 자주 주문 품목 누락 확인 필요: {', '.join(missing_frequent)}")
 
-    # 발주 총액은 LLM이 아니라 코드로 계산
+    # 발주 총액은 LLM이 아니라 코드로 계산하고, 최근 8주 주간 평균과 비교해 경고 점검
     total_cost, price_excluded = _calc_total_cost(validated_items, catalog_map)
+    cost_warning = _evaluate_cost_warning(total_cost, recent_weekly_avg)
 
     return AgentResult(
         agent="order",
@@ -247,6 +326,10 @@ def order_agent(req: dict) -> AgentResult:
             "weather_source": weather_source,
             "plan": {"summary": plan.summary, "items": validated_items},
             "total_cost": total_cost,
+            "recent_weekly_avg": recent_weekly_avg,
+            "avg_basis": avg_basis,
+            "last_order": last_order,
+            "cost_warning": cost_warning,
             "price_excluded_items": price_excluded,
             "missing_frequent_items": missing_frequent,
             "adjustments": adjustments,
@@ -282,9 +365,9 @@ def order_fallback(req: dict, err: str) -> AgentResult:
     catalog_map = {c["item"]: c for c in catalog}
     items = []
     for spec in catalog:
-        # ordered_weeks가 적으면(3주 이하) 기본 발주표에서는 제외
-        cnt, _ = _parse_ordered_weeks(spec.get("ordered_weeks"))
-        if cnt is not None and cnt <= 3:
+        # ordered_weeks가 전체 기간의 절반 미만이면 기본 발주표에서는 제외
+        cnt, total = _parse_ordered_weeks(spec.get("ordered_weeks"))
+        if cnt is not None and total and cnt < (total / 2):
             continue
 
         max_qty = int(spec.get("max_qty", 0))
@@ -305,6 +388,8 @@ def order_fallback(req: dict, err: str) -> AgentResult:
             break
 
     total_cost, price_excluded = _calc_total_cost(items, catalog_map)
+    recent_weekly_avg, avg_basis, _, last_order = _get_liquor_order_history(max_orders=8)
+    cost_warning = _evaluate_cost_warning(total_cost, recent_weekly_avg)
 
     return AgentResult(
         agent="order",
@@ -314,6 +399,10 @@ def order_fallback(req: dict, err: str) -> AgentResult:
             "weather_source": "평년값",
             "plan": {"summary": "기본 발주표 (AI 없이 규칙 기반)", "items": items},
             "total_cost": total_cost,
+            "recent_weekly_avg": recent_weekly_avg,
+            "avg_basis": avg_basis,
+            "last_order": last_order,
+            "cost_warning": cost_warning,
             "price_excluded_items": price_excluded,
             "adjustments": [],
         },

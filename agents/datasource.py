@@ -158,6 +158,28 @@ def _demo_top_menus(days: int = 28, n: int = 15) -> pd.DataFrame:
     return df.sort_values("quantity", ascending=False).head(n).reset_index(drop=True)
 
 
+def _demo_liquor_orders() -> pd.DataFrame:
+    """데모 모드용 최근 8주 주류 발주 영수증 품목 예시를 생성한다."""
+    today = date.today()
+    # 가장 최근 목요일 기준으로 8주치 생성
+    days_since_thu = (today.weekday() - 3) % 7
+    last_thu = today - timedelta(days=days_since_thu)
+    demo_items = [
+        ("설맥 라거 케그", 3, 78000),
+        ("현리 IPA 케그", 1, 95000),
+        ("바이젠 케그", 1, 85000),
+        ("스타우트 케그", 1, 92000),
+    ]
+    rows = []
+    for w in range(7, -1, -1):
+        d = pd.Timestamp(last_thu - timedelta(weeks=w))
+        for idx, (name, base_qty, unit_price) in enumerate(demo_items):
+            # 주차별로 약간의 변동 부여
+            qty = base_qty + (1 if (w + idx) % 4 == 0 else 0)
+            rows.append({"date": d, "name": name, "quantity": qty, "amount": qty * unit_price})
+    return pd.DataFrame(rows, columns=["date", "name", "quantity", "amount"])
+
+
 # ------------------------------------------------------------------
 # 매장 모드 (Supabase PostgreSQL 읽기 전용 view 조회)
 # ------------------------------------------------------------------
@@ -308,3 +330,24 @@ def get_top_menus(days: int = 28, n: int = 15) -> pd.DataFrame:
         _store,
         lambda: _demo_top_menus(days=int(days), n=int(n)),
     )
+
+
+def get_liquor_orders() -> pd.DataFrame:
+    """풍원식품 주류 발주 영수증 품목 DataFrame[date, name, quantity, amount]을 반환한다 (부가세 포함, 보증금 제외)."""
+
+    def _store() -> pd.DataFrame:
+        sql = """
+            SELECT date, name, quantity, amount
+            FROM ai_office.liquor_order_items
+            ORDER BY date ASC
+        """
+        cols, rows = _query_store(sql)
+        if not rows:
+            return pd.DataFrame(columns=["date", "name", "quantity", "amount"])
+        df = pd.DataFrame(rows, columns=cols)
+        df["date"] = pd.to_datetime(df["date"])
+        df["quantity"] = pd.to_numeric(df["quantity"], errors="coerce").fillna(0)
+        df["amount"] = pd.to_numeric(df["amount"], errors="coerce").fillna(0)
+        return df[["date", "name", "quantity", "amount"]].reset_index(drop=True)
+
+    return _load_with_fallback("liquor_orders", _store, _demo_liquor_orders)
