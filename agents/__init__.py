@@ -13,6 +13,7 @@ from .order import OrderItem, OrderPlan, get_weather, order_agent, order_fallbac
 from .registry import REGISTRY, run_agent
 from .sales import sales_agent, sales_fallback, sales_stats
 from .store_profile import get_order_catalog, get_store_info
+from .supervisor import run_office
 
 __all__ = [
     "AgentResult",
@@ -53,4 +54,5 @@ __all__ = [
     "run_agent",
     "get_store_info",
     "get_order_catalog",
+    "run_office",
 ]

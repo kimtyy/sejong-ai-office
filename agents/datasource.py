@@ -98,6 +98,7 @@ def _demo_events() -> pd.DataFrame:
             "title": "군 장병 주말 외출·외박 집중 기간",
             "type": "local",
             "impact": "high",
+            "recurring_yearly": False,
         },
         {
             "start_date": pd.Timestamp(today - timedelta(days=12)),
@@ -105,6 +106,7 @@ def _demo_events() -> pd.DataFrame:
             "title": "월말 급여일 프로모션 (라거 1,000cc 인기)",
             "type": "promotion",
             "impact": "medium",
+            "recurring_yearly": False,
         },
         {
             "start_date": pd.Timestamp(today - timedelta(days=25)),
@@ -112,6 +114,7 @@ def _demo_events() -> pd.DataFrame:
             "title": "현리 지역 단체 회식 예약 (24명)",
             "type": "group",
             "impact": "high",
+            "recurring_yearly": False,
         },
         {
             "start_date": pd.Timestamp(today - timedelta(days=40)),
@@ -119,6 +122,7 @@ def _demo_events() -> pd.DataFrame:
             "title": "현리 IPA 홉 향 강조 시음 이벤트",
             "type": "promotion",
             "impact": "medium",
+            "recurring_yearly": False,
         },
         {
             "start_date": pd.Timestamp(today - timedelta(days=60)),
@@ -126,9 +130,10 @@ def _demo_events() -> pd.DataFrame:
             "title": "지역 축제 및 주말 유동인구 증가",
             "type": "local",
             "impact": "high",
+            "recurring_yearly": True,
         },
     ]
-    return pd.DataFrame(rows, columns=["start_date", "end_date", "title", "type", "impact"])
+    return pd.DataFrame(rows, columns=["start_date", "end_date", "title", "type", "impact", "recurring_yearly"])
 
 
 def _demo_top_menus(days: int = 28, n: int = 15) -> pd.DataFrame:
@@ -253,21 +258,26 @@ def get_purchases() -> pd.DataFrame:
 
 
 def get_events() -> pd.DataFrame:
-    """매장 이벤트 DataFrame[start_date, end_date, title, type, impact]을 반환한다."""
+    """매장 이벤트 DataFrame[start_date, end_date, title, type, impact, recurring_yearly]을 반환한다."""
 
     def _store() -> pd.DataFrame:
         sql = """
-            SELECT start_date, end_date, title, type, impact
+            SELECT start_date, end_date, title, type, impact, recurring_yearly
             FROM ai_office.events
             ORDER BY start_date DESC
         """
         cols, rows = _query_store(sql)
         if not rows:
-            return pd.DataFrame(columns=["start_date", "end_date", "title", "type", "impact"])
+            return pd.DataFrame(
+                columns=["start_date", "end_date", "title", "type", "impact", "recurring_yearly"]
+            )
         df = pd.DataFrame(rows, columns=cols)
         df["start_date"] = pd.to_datetime(df["start_date"])
         df["end_date"] = pd.to_datetime(df["end_date"])
-        return df[["start_date", "end_date", "title", "type", "impact"]].reset_index(drop=True)
+        df["recurring_yearly"] = df["recurring_yearly"].fillna(False).astype(bool)
+        return df[
+            ["start_date", "end_date", "title", "type", "impact", "recurring_yearly"]
+        ].reset_index(drop=True)
 
     return _load_with_fallback("events", _store, _demo_events)
 

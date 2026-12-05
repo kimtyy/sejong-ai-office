@@ -7,8 +7,9 @@ Open-Meteo 날씨 예보, 매출 통계, 매장 이벤트, 인기 메뉴 판매�
 from __future__ import annotations
 
 import json
+import re
 from datetime import date, timedelta
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from pydantic import BaseModel, Field
 
@@ -100,6 +101,33 @@ def _serialize_events() -> List[dict]:
     return out
 
 
+def _parse_ordered_weeks(raw) -> Tuple[Optional[int], Optional[int]]:
+    """'15주 중 13주', '13/15', 정수 등 다양한 ordered_weeks 표현을 (주문주수, 전체주수)로 해석한다."""
+    if raw is None:
+        return None, None
+    if isinstance(raw, (int, float)):
+        return int(raw), 15
+    text = str(raw).strip()
+    m_ko = re.search(r"(\d+)\s*주\s*중\s*(\d+)", text)
+    if m_ko:
+        return int(m_ko.group(2)), int(m_ko.group(1))
+    m_slash = re.search(r"(\d+)\s*/\s*(\d+)", text)
+    if m_slash:
+        return int(m_slash.group(1)), int(m_slash.group(2))
+    nums = re.findall(r"\d+", text)
+    if len(nums) == 1:
+        return int(nums[0]), 15
+    return None, None
+
+
+def _is_frequent_item(spec: dict) -> bool:
+    """전체 기간의 절반 이상 주문한 기본 품목인지 판별한다."""
+    cnt, total = _parse_ordered_weeks(spec.get("ordered_weeks"))
+    if cnt is None or not total:
+        return False
+    return cnt >= (total / 2)
+
+
 def _calc_total_cost(items: List[dict], catalog_map: Dict[str, dict]) -> Tuple[int, List[str]]:
     """코드로 발주 총액(qty × unit_price 합)을 계산하고 단가가 없는 품목을 별도로 반환한다."""
     total_cost = 0
@@ -135,6 +163,7 @@ def order_agent(req: dict) -> AgentResult:
     catalog = get_order_catalog()
     top_menus = get_top_menus(days=28, n=15).to_dict(orient="records")
     events = _serialize_events()
+    frequent_items = [c["item"] for c in catalog if _is_frequent_item(c)]
 
     from langchain_core.output_parsers import PydanticOutputParser
 
@@ -144,11 +173,13 @@ def order_agent(req: dict) -> AgentResult:
 [규칙]
 1. 반드시 [발주 가능 품목 목록]에 있는 품목만, unit 단위로, max_qty 이하로 제안하세요. 목록에 없는 품목은 절대 제안하지 마세요.
 2. 각 품목은 catalog의 typical(평소 주문량)에서 시작하고, 늘리거나 줄일 때는 아래 데이터(요일별 평균매출, 이평선 신호, 전주 대비 증감률, 매장 이벤트, 날씨, 인기 메뉴) 중 무엇 때문인지 reason에 구체적으로 쓰세요.
-3. ordered_weeks가 적은 품목(15주 중 3주 이하)은 명확한 데이터 근거가 있을 때만 넣으세요.
-4. 데이터에 없는 손님층·요일 특성·매장 특징을 절대 지어내지 마세요.
-5. 모든 설명과 reason은 한국어로 작성하세요.
+3. 절반 이상 주문한 자주 주문 품목([자주 주문 기본 품목])은 데이터상 줄일 이유가 없으면 typical 수량으로 기본 포함하세요. 만약 자주 주문 품목을 빼는 경우에는 summary나 근거에 그 이유를 명확히 적으세요.
+4. ordered_weeks가 적은 품목(15주 중 3주 이하)은 명확한 데이터 근거가 있을 때만 넣으세요.
+5. 데이터에 없는 손님층·요일 특성·매장 특징을 절대 지어내지 마세요.
+6. 모든 설명과 reason은 한국어로 작성하세요.
 
 [발주 가능 품목 목록] {json.dumps(catalog, ensure_ascii=False)}
+[자주 주문 기본 품목 (절반 이상 주문)] {json.dumps(frequent_items, ensure_ascii=False)}
 [요청] {req.get('task', '')}
 [날씨({weather_source})] {json.dumps(weather, ensure_ascii=False)}
 [요일별 평균매출] {json.dumps(stats['요일별_평균매출'], ensure_ascii=False)}
@@ -199,6 +230,12 @@ def order_agent(req: dict) -> AgentResult:
         fb.data["adjustments"] = adjustments
         return fb
 
+    # 자주 주문하는 기본 품목이 발주 목록에서 빠졌는지 코드 검증 및 로그 기록
+    selected_names = {it["item"] for it in validated_items}
+    missing_frequent = [name for name in frequent_items if name not in selected_names]
+    if missing_frequent:
+        log(f"⚠️ order: 자주 주문 품목 누락 확인 필요: {', '.join(missing_frequent)}")
+
     # 발주 총액은 LLM이 아니라 코드로 계산
     total_cost, price_excluded = _calc_total_cost(validated_items, catalog_map)
 
@@ -211,6 +248,7 @@ def order_agent(req: dict) -> AgentResult:
             "plan": {"summary": plan.summary, "items": validated_items},
             "total_cost": total_cost,
             "price_excluded_items": price_excluded,
+            "missing_frequent_items": missing_frequent,
             "adjustments": adjustments,
         },
         message="발주 제안 완료",
@@ -244,9 +282,9 @@ def order_fallback(req: dict, err: str) -> AgentResult:
     catalog_map = {c["item"]: c for c in catalog}
     items = []
     for spec in catalog:
-        # ordered_weeks가 적으면 기본 발주표에서는 제외
-        ordered_weeks = spec.get("ordered_weeks")
-        if ordered_weeks is not None and int(ordered_weeks) <= 3:
+        # ordered_weeks가 적으면(3주 이하) 기본 발주표에서는 제외
+        cnt, _ = _parse_ordered_weeks(spec.get("ordered_weeks"))
+        if cnt is not None and cnt <= 3:
             continue
 
         max_qty = int(spec.get("max_qty", 0))

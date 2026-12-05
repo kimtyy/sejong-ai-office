@@ -12,6 +12,7 @@ from typing import List
 from pydantic import BaseModel, Field
 
 from .core import STORE_NAME, AgentResult, ask_llm
+from .datasource import get_top_menus
 from .store_profile import get_store_info
 
 
@@ -58,19 +59,23 @@ def content_agent(req: dict) -> AgentResult:
     parser = PydanticOutputParser(pydantic_object=PromoContent)
     context = req.get("context", {})
     store_info = get_store_info()
+    top_menus = get_top_menus(days=28, n=8).to_dict(orient="records")
     task = req.get("task", "")
 
     prompt = f"""당신은 소상공인 매장의 SNS 마케터입니다.
-아래 [매장 정보]와 앞선 분석 결과를 참고해 홍보 콘텐츠를 만드세요.
+아래 [매장 정보], [최근 4주 인기 메뉴 상위 8개], 앞선 분석 결과를 참고해 홍보 콘텐츠를 만드세요.
 
 [작성 규칙]
 1. instagram, blog_title, blog_intro, shorts_script는 모두 반드시 한국어로 작성하세요. 해시태그도 한국어 위주로 쓰세요. image_prompt만 영어로 작성합니다.
-2. 메뉴 이름과 가격은 [매장 정보]에 적힌 그대로만 사용하세요. 없는 메뉴나 가격을 지어내지 마세요.
-3. 할인·이벤트·혜택은 [매장 정보]에 명확히 적힌 것만 언급하세요. 요청문에 할인 내용이 있더라도 [매장 정보]에 없거나 '(사장님 확인 필요)'로 비어 있으면 홍보글에 절대 쓰지 말고, warnings에 "매장 정보에 없는 할인 요청: <요청 내용>"을 추가하세요.
-4. 과장 광고를 피하고 [매장 정보]에 없는 매장 특성이나 손님층을 지어내지 마세요.
-5. image_prompt는 음식·음료·매장 분위기만 영어로 묘사합니다. 사람, 인물, 특정 직업, 할인, 간판, 글자에 관한 내용은 넣지 않습니다.
+2. 메뉴 이름과 가격은 [매장 정보]와 [최근 4주 인기 메뉴 상위 8개]에 적힌 그대로만 사용하세요. 없는 메뉴나 가격을 지어내지 마세요.
+3. 인스타그램 게시글과 15초 쇼츠 대본에는 [최근 4주 인기 메뉴 상위 8개] 또는 [매장 정보]의 실제 메뉴 이름을 반드시 2개 이상 구체적으로 쓰세요.
+4. 실제 매장 메뉴와 무관한 이모지(예: 메뉴에 피자가 없는데 🍕 등)는 절대 쓰지 마세요.
+5. 할인·이벤트·혜택은 [매장 정보]에 명확히 적힌 것만 언급하세요. 요청문에 할인 내용이 있더라도 [매장 정보]에 없거나 '(사장님 확인 필요)'로 비어 있으면 홍보글에 절대 쓰지 말고, warnings에 "매장 정보에 없는 할인 요청: <요청 내용>"을 추가하세요.
+6. 과장 광고를 피하고 [매장 정보]에 없는 매장 특성이나 손님층을 지어내지 마세요.
+7. image_prompt는 음식·음료·매장 분위기만 영어로 묘사합니다. 사람, 인물, 특정 직업, 할인, 간판, 글자에 관한 내용은 넣지 않습니다.
 
 [요청] {task}
+[최근 4주 인기 메뉴 상위 8개] {json.dumps(top_menus, ensure_ascii=False)}
 [매장 정보] {store_info}
 [앞선 에이전트 결과 요약] {json.dumps(context, ensure_ascii=False)[:1500]}
 {parser.get_format_instructions()}"""
