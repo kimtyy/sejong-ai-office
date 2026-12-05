@@ -11,8 +11,9 @@ from typing import Optional
 
 import pandas as pd
 
-from .core import STORE_NAME, AgentResult, ask_llm
+from .core import AgentResult, ask_llm
 from .datasource import current_mode, get_daily, get_purchases
+from .store_profile import get_store_name
 
 
 def sales_stats(
@@ -93,7 +94,7 @@ def sales_agent(req: dict) -> AgentResult:
     prompt = f"""당신은 소상공인 매장의 매출 분석가입니다.
 아래 통계를 보고 사장님이 바로 이해할 수 있게 3~4줄로 해석하세요.
 숫자는 '만원' 단위로 반올림하고, 이동평균선 신호와 원가율에 대한 판단을 꼭 포함하세요.
-[매장] {STORE_NAME}
+[매장] {get_store_name()}
 [사장님 요청] {req.get('task', '')}
 [통계] {json.dumps(stats, ensure_ascii=False)}"""
     insight = ask_llm(prompt)

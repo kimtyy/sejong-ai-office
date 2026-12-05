@@ -7,6 +7,7 @@ LangGraph StateGraph로 순차 실행한 뒤 '오늘의 브리핑'을 작성해 
 from __future__ import annotations
 
 import json
+import re
 import time
 from datetime import date, timedelta
 from typing import Dict, List, Optional, TypedDict
@@ -14,9 +15,20 @@ from typing import Dict, List, Optional, TypedDict
 import pandas as pd
 from pydantic import BaseModel, Field
 
-from .core import LOG, STORE_NAME, ask_llm, log
+from .core import LOG, ask_llm, log
 from .datasource import current_mode, get_daily, get_events, get_purchases
+from .faults import FAULTS
 from .registry import REGISTRY, run_agent
+from .store_profile import get_store_name
+
+# 에이전트 한글 표시명
+AGENT_LABELS = {
+    "sales": "매출 분석",
+    "order": "발주 제안",
+    "content": "홍보 콘텐츠",
+    "image": "홍보 이미지",
+    "customer": "손님 응대",
+}
 
 # 의존성 기반 실행 순서 (앞 단계 결과를 다음 단계가 컨텍스트로 활용)
 DEPENDENCY_ORDER = {
@@ -50,11 +62,14 @@ class TaskPlan(BaseModel):
 # ------------------------------------------------------------------
 def supervisor_plan_llm(query: str) -> TaskPlan:
     """LLM을 사용해 사장님 요청에 필요한 에이전트 작업 계획을 세운다."""
+    if FAULTS.get("supervisor"):
+        raise RuntimeError("시연용 고장")
+
     from langchain_core.output_parsers import PydanticOutputParser
 
     parser = PydanticOutputParser(pydantic_object=TaskPlan)
     agents_desc = "\n".join(f"- {k}: {v['desc']}" for k, v in REGISTRY.items())
-    prompt = f"""당신은 '{STORE_NAME}' 사장님의 AI 비서실장(Supervisor)입니다.
+    prompt = f"""당신은 '{get_store_name()}' 사장님의 AI 비서실장(Supervisor)입니다.
 사장님 요청을 분석해 꼭 필요한 에이전트에게만 작업을 맡기세요.
 
 [사용 가능한 에이전트]
@@ -174,6 +189,7 @@ class OfficeState(TypedDict, total=False):
     facts: dict
     step: int
     briefing: str
+    briefing_parts: dict
     mode: str
     started_at: float
     elapsed: float
@@ -258,8 +274,8 @@ def _build_facts(results: Dict[str, dict], upcoming_events: List[dict]) -> dict:
             else None
         )
         wd_summary = (
-            f"요일별 평균 최고 {max_wd[0]}요일 {max_wd[1]/10000:.1f}만원, "
-            f"최저 {min_wd[0]}요일 {min_wd[1]/10000:.1f}만원 (차이 {gap_pct}%)"
+            f"최고 {max_wd[0]}요일 평균 {max_wd[1]/10000:.1f}만원, "
+            f"최저 {min_wd[0]}요일 평균 {min_wd[1]/10000:.1f}만원"
             if max_wd and min_wd
             else None
         )
@@ -274,7 +290,6 @@ def _build_facts(results: Dict[str, dict], upcoming_events: List[dict]) -> dict:
             "이동평균선 신호": stats.get("이평선_신호"),
             "최근 30일 원가율": f"{cost_r}%" if cost_r is not None else None,
             "요일별 매출 현황": wd_summary,
-            "요일 격차 20% 이상 여부": bool(gap_pct is not None and gap_pct >= 20),
         }
 
     # 2) order 사실 정리
@@ -356,168 +371,227 @@ def _get_cost_ratio_60d() -> Optional[float]:
     return round(float(mat_sum) / float(sales_sum) * 100, 1)
 
 
-def _build_order_section(facts: dict) -> str:
-    """order 결과가 있을 때 코드로 발주표, 총액, 총액 경고를 작성한다."""
-    order_f = facts.get("order")
-    if not order_f:
-        return ""
-    lines = ["[발주 제안 내역]"]
-    items = order_f.get("품목목록") or []
-    if items:
-        for item_line in items:
-            lines.append(f"- {item_line}")
-    else:
-        lines.append("- 제안된 품목 없음")
-
-    tc = order_f.get("total_cost")
-    avg = order_f.get("recent_weekly_avg")
-    avg_basis = order_f.get("avg_basis") or ""
-    if tc is not None:
-        if avg is not None:
-            basis_str = f", {avg_basis}" if avg_basis else ""
-            avg_note = f" (최근 8회 평균 {avg:,}원{basis_str})"
-        else:
-            avg_note = ""
-        lines.append(f"- 예상 총액: {tc:,}원{avg_note}")
-
-    # 지난 발주(최근 1회) 한 줄 요약
-    last_order = order_f.get("last_order")
-    if isinstance(last_order, dict) and last_order.get("items"):
-        lo_items = last_order["items"]
-        summary_parts = [f"{it['name']} {it['quantity']}" for it in lo_items[:6]]
-        extra = f" 외 {len(lo_items) - 6}건" if len(lo_items) > 6 else ""
-        lines.append(
-            f"- 지난 발주({last_order.get('date')}): {', '.join(summary_parts)}{extra}, "
-            f"합계 {int(last_order.get('total', 0)):,}원"
-        )
-
-    excluded = order_f.get("price_excluded_items") or []
-    if excluded:
-        lines.append(f"- 단가 미등록 제외 품목: {', '.join(excluded)}")
-
-    cost_warning = order_f.get("cost_warning")
-    if cost_warning:
-        lines.append(f"- ⚠️ 총액 주의: {cost_warning}")
-    return "\n".join(lines)
+def _sanitize_summary(text: str, has_failure: bool) -> str:
+    """코드 안전장치: AI 요약에서 '완료' 포함 문장을 제거하고, 실패가 있으면 '성공' 포함 문장도 제거한다."""
+    raw_sentences = re.split(r"(?<=[.!?])\s+|\n+", text.strip())
+    kept: List[str] = []
+    for s in raw_sentences:
+        s = s.strip()
+        if not s:
+            continue
+        if "완료" in s:
+            continue
+        if has_failure and "성공" in s:
+            continue
+        kept.append(s)
+    return "\n".join(kept).strip()
 
 
-def _build_checklist_section(results: Dict[str, dict], facts: dict) -> str:
-    """실행된 에이전트 결과만을 기준으로 코드가 체크리스트(0~3개)를 생성한다."""
+def _build_alerts(results: Dict[str, dict], mode: str) -> List[str]:
+    """데모 모드 안내 및 실패·폴백 에이전트 경고 줄 목록을 생성한다."""
+    alerts: List[str] = []
+    if mode != "store":
+        alerts.append("⚠️ 데모 데이터 기준")
+    for agent_name, res in results.items():
+        if res.get("used_fallback") or not res.get("success"):
+            label = AGENT_LABELS.get(agent_name, agent_name)
+            alerts.append(f"⚠️ 확인 필요: {label} – {res.get('message', '')}")
+    return alerts
+
+
+def _build_order_parts(results: Dict[str, dict], facts: dict) -> tuple[Optional[List[dict]], Optional[dict]]:
+    """order 결과가 있을 때 구조화된 발주표 리스트와 메타 정보를 반환한다."""
+    if "order" not in results:
+        return None, None
+    data = results["order"].get("data") or {}
+    items = (data.get("plan") or {}).get("items") or []
+    order_table = [
+        {
+            "품목": it.get("item", ""),
+            "수량": it.get("qty"),
+            "단위": it.get("unit", ""),
+            "금액": it.get("cost"),
+        }
+        for it in items
+    ]
+    order_meta = {
+        "total_cost": data.get("total_cost"),
+        "recent_weekly_avg": data.get("recent_weekly_avg"),
+        "avg_basis": data.get("avg_basis"),
+        "last_order": data.get("last_order"),
+        "cost_warning": data.get("cost_warning"),
+        "price_excluded_items": data.get("price_excluded_items", []),
+    }
+    return order_table, order_meta
+
+
+def _build_checklist_items(results: Dict[str, dict], facts: dict) -> List[str]:
+    """실행된 에이전트 결과만을 기준으로 체크리스트 항목 문자열(0~3개)을 생성한다."""
     items: List[str] = []
 
-    # 1) 정상 성공한 에이전트별 구체적 행동 항목
     if "order" in results and results["order"].get("success") and not results["order"].get("used_fallback"):
         tc = (facts.get("order") or {}).get("total_cost")
         tc_text = f" (총 {tc:,}원)" if tc is not None else ""
-        items.append(f"☐ 풍원식품 발주 제안 검토 후 주문{tc_text}")
+        items.append(f"풍원식품 발주 제안 검토 후 주문{tc_text}")
 
     if "content" in results and results["content"].get("success") and not results["content"].get("used_fallback"):
-        items.append("☐ 인스타 홍보글 게시")
+        items.append("인스타 홍보글 게시")
 
     if "image" in results:
         img_res = results["image"]
         if img_res.get("success") and not img_res.get("used_fallback"):
             path = (facts.get("image") or {}).get("파일경로") or "경로 확인"
-            items.append(f"☐ 포스터 확인 후 게시 ({path})")
+            items.append(f"포스터 확인 후 게시 ({path})")
         else:
-            items.append("☐ 포스터 직접 제작 필요 (이미지 생성 실패)")
+            items.append("포스터 직접 제작 필요 (이미지 생성 실패)")
 
-    # 2) sales 단독 실행 시 최근 30일 원가율이 60일 평균보다 2%p 이상 높으면 점검 추가
+    # sales 단독 실행 시 최근 30일 원가율이 60일 평균보다 2%p 이상 높으면 점검 추가
     if set(results.keys()) == {"sales"} and not results["sales"].get("used_fallback"):
         sales_stats_data = (results["sales"].get("data") or {}).get("stats") or {}
         cost_30 = sales_stats_data.get("최근30일_원가율(%)")
         cost_60 = _get_cost_ratio_60d()
         if cost_30 is not None and cost_60 is not None and (cost_30 - cost_60) >= 2.0:
-            items.append(f"☐ 원가율 점검 ({cost_30}%)")
+            items.append(f"원가율 점검 ({cost_30}%)")
 
-    # 3) 폴백 또는 실패한 에이전트 확인 필요 항목 (image는 위에서 이미 처리)
+    # 폴백 또는 실패한 에이전트 확인 필요 항목 (image는 위에서 이미 처리)
     for agent_name, res in results.items():
         if agent_name == "image":
             continue
         if res.get("used_fallback") or not res.get("success"):
-            items.append(f"☐ 확인 필요: {agent_name} ({res.get('message', '')})")
+            label = AGENT_LABELS.get(agent_name, agent_name)
+            items.append(f"확인 필요: {label} ({res.get('message', '')})")
 
-    items = items[:3]
-    if not items:
-        return ""
-    return "[체크리스트]\n" + "\n".join(items)
+    return items[:3]
 
 
-def _build_events_section(upcoming_events: List[dict]) -> str:
-    """다가오는 매장 사정이 있을 때 코드로 일정 섹션을 작성한다."""
-    if not upcoming_events:
-        return ""
-    lines = ["[다가오는 매장 사정]"]
-    for ev in upcoming_events[:5]:
-        lines.append(f"- {ev['start_date']} ~ {ev['end_date']}: {ev['title']} (영향: {ev['impact']})")
-    return "\n".join(lines)
+def _format_briefing_text(parts: dict) -> str:
+    """briefing_parts를 테스트·콘솔 출력용 마크다운 문자열로 포맷한다."""
+    blocks: List[str] = []
+
+    if parts.get("alerts"):
+        blocks.append("\n\n".join(parts["alerts"]))
+
+    if parts.get("summary"):
+        blocks.append(parts["summary"])
+
+    order_table = parts.get("order_table")
+    order_meta = parts.get("order_meta")
+    if order_table is not None and order_meta is not None:
+        lines = ["📦 발주 제안"]
+        for row in order_table:
+            cost_str = f" ({int(row['금액']):,}원)" if row.get("금액") is not None else ""
+            lines.append(f"- {row['품목']} {row['수량']} {row['단위']}{cost_str}")
+        tc = order_meta.get("total_cost")
+        avg = order_meta.get("recent_weekly_avg")
+        avg_basis = order_meta.get("avg_basis") or ""
+        if tc is not None:
+            basis_str = f", {avg_basis}" if avg_basis else ""
+            avg_note = f" (최근 8회 평균 {avg:,}원{basis_str})" if avg is not None else ""
+            lines.append(f"- 예상 총액: {tc:,}원{avg_note}")
+        last_order = order_meta.get("last_order")
+        if isinstance(last_order, dict) and last_order.get("items"):
+            lo_items = last_order["items"]
+            summary_parts = [f"{it['name']} {it['quantity']}" for it in lo_items[:6]]
+            extra = f" 외 {len(lo_items) - 6}건" if len(lo_items) > 6 else ""
+            lines.append(
+                f"- 지난 발주({last_order.get('date')}): {', '.join(summary_parts)}{extra}, "
+                f"합계 {int(last_order.get('total', 0)):,}원"
+            )
+        if order_meta.get("cost_warning"):
+            lines.append(f"- ⚠️ 총액 주의: {order_meta['cost_warning']}")
+        blocks.append("\n".join(lines))
+
+    if parts.get("events"):
+        ev_lines = ["📅 다가오는 매장 사정"]
+        for ev in parts["events"][:5]:
+            ev_lines.append(f"- {ev['start_date']} ~ {ev['end_date']}: {ev['title']} (영향: {ev['impact']})")
+        blocks.append("\n".join(ev_lines))
+
+    if parts.get("checklist"):
+        chk_lines = ["✅ 할 일"] + [f"☐ {item}" for item in parts["checklist"]]
+        blocks.append("\n".join(chk_lines))
+
+    return "\n\n".join(b for b in blocks if b)
 
 
 def node_reporter(state: OfficeState) -> OfficeState:
-    """[AI 요약(3줄 이내)]과 [코드 생성 섹션(발주표·체크리스트·일정)]을 조합해 브리핑을 만든다."""
+    """구조화된 briefing_parts와 브리핑 텍스트를 생성해 상태에 저장한다."""
     results = state["results"]
     mode = current_mode()
     upcoming_events = _get_upcoming_events(days=14)
     facts = _build_facts(results, upcoming_events)
-    demo_notice = "⚠️ 데모 데이터 기준" if mode != "store" else ""
+    alerts = _build_alerts(results, mode)
+    has_failure = any(not res.get("success") for res in results.values())
 
     # 계획이 customer 하나뿐이면 별도 브리핑 생성 없이 답변 전문만 바로 전달
     tasks = (state.get("plan") or {}).get("tasks") or []
     if len(tasks) == 1 and tasks[0]["agent"] == "customer" and "customer" in facts:
         answer = facts["customer"].get("답변", "")
-        prefix = f"{demo_notice}\n" if demo_notice else ""
-        briefing = f"{prefix}손님께 이렇게 답하세요:\n{answer}"
-        log("📝 손님 응대 답변 전달 완료")
+        parts = {
+            "alerts": alerts,
+            "summary": f"손님께 이렇게 답하세요:\n\n{answer}",
+            "order_table": None,
+            "order_meta": None,
+            "events": [],
+            "checklist": [],
+        }
+        briefing = _format_briefing_text(parts)
+        log("📝 손님 응대 답변 전달")
         elapsed = round(time.time() - state.get("started_at", time.time()), 2)
-        return {"briefing": briefing, "facts": facts, "mode": mode, "elapsed": elapsed}
+        return {
+            "briefing": briefing,
+            "briefing_parts": parts,
+            "facts": facts,
+            "mode": mode,
+            "elapsed": elapsed,
+        }
 
-    # 1) AI 요약 생성 (3줄 이내, facts에 있는 실행 결과만 언급, 구체적 예시 문장 배제)
+    # 1) AI 요약 생성 (3줄 이내, '완료' 금지, 실패 시 '성공' 금지, 내부 판단 기준 노출 금지)
     try:
-        prompt = f"""당신은 '{STORE_NAME}' 사장님의 AI 비서실장입니다.
+        prompt = f"""당신은 '{get_store_name()}' 사장님의 AI 비서실장입니다.
 아래 [사실 목록]에 실제로 포함된 에이전트 결과만 바탕으로 3줄 이내의 짧은 한국어 요약을 작성하세요.
 
-[작성 규칙]
-1. 반드시 3줄 이내로 핵심만 요약하세요. 발주표와 체크리스트는 별도로 붙이므로 여기에는 쓰지 마세요.
-2. [사실 목록]에 없는 에이전트 작업, 매장 정책, 손님 특성, 요일 특성을 절대 지어내지 마세요.
-3. 발주는 사장님이 직접 실행하므로 "완료" 대신 "제안"이라고 쓰세요 ("발주 완료" 표현 금지).
-4. 요일별 매출 차이는 숫자로만 말하고, '높다/낮다' 같은 판단은 '요일 격차 20% 이상 여부'가 true일 때만 쓰세요.
-5. 사실 목록의 키 이름이나 밑줄(_)이 들어간 표기는 문장에 그대로 쓰지 말고 자연스러운 한국어로 풀어 쓰세요.
-6. 폴백이나 실패가 있는 항목은 "확인 필요"라고 짧게 언급하세요.
+[엄격한 작성 규칙]
+1. 반드시 3줄 이내로 핵심만 요약하세요. 발주표와 체크리스트는 별도로 표시되므로 여기에는 쓰지 마세요.
+2. '완료'라는 단어 자체를 절대 쓰지 마세요.
+3. 실패하거나 폴백으로 처리된 작업을 '성공', '작성되었다', '완료'라고 표현하지 마세요.
+4. 발주는 사장님이 직접 실행하므로 '발주 제안'이라고 표현하세요.
+5. 내부 판단 기준('20% 이상', '최고최저 차이' 등)을 문장에 노출하지 마세요. 요일별 차이는 금액으로만 말하세요.
+6. [사실 목록]에 없는 에이전트 작업, 매장 정책, 손님 특성, 요일 특성을 절대 지어내지 마세요.
+7. 사실 목록의 키 이름이나 밑줄(_) 표기는 문장에 그대로 쓰지 말고 자연스러운 한국어로 풀어 쓰세요.
 
 [사장님 요청] {state['query']}
 [사실 목록] {json.dumps(facts, ensure_ascii=False)}"""
-        ai_summary = ask_llm(prompt).strip()
+        ai_summary = _sanitize_summary(ask_llm(prompt), has_failure=has_failure)
     except Exception as e:  # noqa: BLE001
         log(f"⚠️ Reporter: AI 요약 실패 → 단순 결과 목록으로 대체 ({type(e).__name__})")
         ai_summary = "\n".join(
-            f"- {k}: {'✅' if v['success'] else '❌'} {v['message']}"
-            + (" (확인 필요)" if v.get("used_fallback") or not v.get("success") else "")
+            f"- {AGENT_LABELS.get(k, k)}: {'✅' if v['success'] else '❌'} {v['message']}"
             for k, v in results.items()
         )
 
-    # 2) 코드가 만든 확정 섹션 조합 (발주 섹션, 매장 사정 섹션, 체크리스트 섹션)
-    sections: List[str] = []
-    if demo_notice:
-        sections.append(demo_notice)
-    if ai_summary:
-        sections.append(ai_summary)
+    order_table, order_meta = _build_order_parts(results, facts)
+    checklist_items = _build_checklist_items(results, facts)
 
-    order_sec = _build_order_section(facts)
-    if order_sec:
-        sections.append(order_sec)
+    parts = {
+        "alerts": alerts,
+        "summary": ai_summary,
+        "order_table": order_table,
+        "order_meta": order_meta,
+        "events": upcoming_events,
+        "checklist": checklist_items,
+    }
+    briefing = _format_briefing_text(parts)
 
-    events_sec = _build_events_section(upcoming_events)
-    if events_sec:
-        sections.append(events_sec)
-
-    checklist_sec = _build_checklist_section(results, facts)
-    if checklist_sec:
-        sections.append(checklist_sec)
-
-    briefing = "\n\n".join(sections)
-    log("📝 브리핑 작성 완료")
+    log("📝 브리핑 정리")
     elapsed = round(time.time() - state.get("started_at", time.time()), 2)
-    return {"briefing": briefing, "facts": facts, "mode": mode, "elapsed": elapsed}
+    return {
+        "briefing": briefing,
+        "briefing_parts": parts,
+        "facts": facts,
+        "mode": mode,
+        "elapsed": elapsed,
+    }
 
 
 _graph = None
@@ -552,3 +626,41 @@ def run_office(query: str) -> OfficeState:
     result["elapsed"] = round(time.time() - started_at, 2)
     result["mode"] = result.get("mode") or current_mode()
     return result
+
+
+def run_office_stream(query: str):
+    """LangGraph stream()으로 각 노드가 끝날 때마다 진행 상황과 새로 쌓인 LOG 줄들을 실시간 yield한다.
+
+    yield 형식:
+      - ("supervisor", plan, new_logs)
+      - ("worker", agent_name, result_dict, new_logs)
+      - ("reporter", final_state, new_logs)
+    """
+    LOG.clear()
+    log_cursor = 0
+    started_at = time.time()
+    full_state: OfficeState = {"query": query, "started_at": started_at}
+
+    for chunk in build_graph().stream(
+        {"query": query, "started_at": started_at},
+        {"recursion_limit": 30},
+    ):
+        for node_name, node_output in chunk.items():
+            if isinstance(node_output, dict):
+                full_state.update(node_output)
+
+            new_logs = list(LOG[log_cursor:])
+            log_cursor = len(LOG)
+
+            if node_name == "supervisor":
+                yield ("supervisor", full_state.get("plan") or {}, new_logs)
+            elif node_name == "worker":
+                tasks = (full_state.get("plan") or {}).get("tasks") or []
+                done_idx = int(full_state.get("step", 1)) - 1
+                agent_name = tasks[done_idx]["agent"] if 0 <= done_idx < len(tasks) else "unknown"
+                res_dict = (full_state.get("results") or {}).get(agent_name, {})
+                yield ("worker", agent_name, res_dict, new_logs)
+            elif node_name == "reporter":
+                full_state["elapsed"] = round(time.time() - started_at, 2)
+                full_state["mode"] = full_state.get("mode") or current_mode()
+                yield ("reporter", full_state, new_logs)

@@ -10,11 +10,27 @@ import json
 from pathlib import Path
 from typing import Dict, List
 
-from .core import log
+from .core import STORE_NAME, log
 from .datasource import current_mode
 
 # 프로젝트 루트의 store_info 디렉터리 경로
 STORE_INFO_DIR = Path(__file__).resolve().parent.parent / "store_info"
+
+
+def get_store_name() -> str:
+    """현재 모드의 매장 정보 파일에서 '상호:' 값을 읽어 반환한다 (없으면 기본값)."""
+    try:
+        info = get_store_info()
+    except FileNotFoundError:
+        return STORE_NAME
+
+    for line in info.splitlines():
+        stripped = line.strip().lstrip("- ").strip()
+        if stripped.startswith("상호:"):
+            name = stripped.split(":", 1)[1].strip()
+            if name and "확인 필요" not in name:
+                return name
+    return STORE_NAME
 
 
 def get_store_info() -> str:

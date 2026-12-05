@@ -9,6 +9,7 @@ numpy
 matplotlib
 requests
 streamlit
+altair
 python-dotenv
 openai
 psycopg[binary]

@@ -8,9 +8,9 @@ from __future__ import annotations
 
 from typing import Any, Dict
 
-from .core import STORE_NAME, AgentResult, ask_llm, has_api_key
+from .core import AgentResult, ask_llm, has_api_key
 from .datasource import current_mode
-from .store_profile import get_store_info
+from .store_profile import get_store_info, get_store_name
 
 # 모드별 FAISS 벡터스토어 캐시 (store / demo 각각 별도 관리)
 _vectorstores: Dict[str, Any] = {}
@@ -72,7 +72,7 @@ def customer_agent(req: dict) -> AgentResult:
     q = req.get("question") or req.get("task", "")
     ctx = build_customer_context(q)
 
-    prompt = f"""당신은 {STORE_NAME}의 친절한 응대 직원입니다.
+    prompt = f"""당신은 {get_store_name()}의 친절한 응대 직원입니다.
 아래 [관련 매장·정책 정보(RAG)]와 [매장 전체 메뉴]를 근거로 친절하고 정확하게 답하세요.
 
 [응대 규칙]

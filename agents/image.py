@@ -12,6 +12,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .core import AgentResult, has_api_key
+from .faults import FAULTS
 
 # 이미지 생성 모델명 (.env의 IMAGE_MODEL이 있으면 우선 사용, 실패 시연 시 외부에서 변경 가능)
 IMAGE_MODEL = os.getenv("IMAGE_MODEL", "gpt-image-2")
@@ -45,9 +46,12 @@ def image_agent(req: dict) -> AgentResult:
     else:
         final_prompt = f"{STYLE_GUIDE} {NEGATIVE}"
 
+    # 실패 시연 스위치가 켜져 있으면 존재하지 않는 모델명으로 호출해 실제 400 에러를 유도
+    model_name = "gpt-image-999" if FAULTS.get("image") else IMAGE_MODEL
+
     client = OpenAI()
     res = client.images.generate(
-        model=IMAGE_MODEL,
+        model=model_name,
         prompt=final_prompt,
         size="1024x1024",
         quality="low",

@@ -15,6 +15,7 @@ import pandas as pd
 
 from .core import log
 from .data import make_sample_data
+from .faults import FAULTS
 
 # 메모리 캐시 유효 시간 (10분 = 600초)
 CACHE_TTL_SECONDS = 600
@@ -185,6 +186,9 @@ def _demo_liquor_orders() -> pd.DataFrame:
 # ------------------------------------------------------------------
 def _query_store(sql: str, params: tuple = ()) -> Tuple[list, list]:
     """DATABASE_URL에 연결해 파라미터 바인딩된 SELECT 쿼리만 실행한다."""
+    if FAULTS.get("db"):
+        raise ConnectionError("시연용 고장")
+
     db_url = os.environ.get("DATABASE_URL", "").strip()
     if not db_url:
         raise ValueError("DATABASE_URL 미설정")

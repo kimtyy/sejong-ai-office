@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 
 from .core import LAT, LON, AgentResult, ask_llm, log
 from .datasource import get_events, get_liquor_orders, get_purchases, get_top_menus
+from .faults import FAULTS
 from .sales import sales_stats
 from .store_profile import get_order_catalog
 
@@ -38,6 +39,9 @@ class OrderPlan(BaseModel):
 
 def get_weather(days: int = 4) -> List[dict]:
     """Open-Meteo 무료 API(키 불필요)로 가평 날씨 예보를 가져온다."""
+    if FAULTS.get("weather"):
+        raise ConnectionError("시연용 고장")
+
     import requests
 
     url = (
