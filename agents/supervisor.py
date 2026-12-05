@@ -317,15 +317,15 @@ def _build_facts(results: Dict[str, dict], upcoming_events: List[dict]) -> dict:
             "날씨요약": weather_summary,
         }
 
-    # 3) content 사실 정리
+    # 3) content 사실 정리 (홍보 문구 원문 대신 작성 여부와 강조 메뉴 이름만 전달)
     if "content" in results:
         res = results["content"]
         data = res.get("data") or {}
-        insta_lines = [ln.strip() for ln in (data.get("instagram") or "").splitlines() if ln.strip()]
         facts["content"] = {
             "성공": res.get("success"),
             "폴백": res.get("used_fallback"),
-            "인스타_첫문장": insta_lines[0] if insta_lines else "",
+            "상태": "인스타·블로그·쇼츠 홍보글 준비됨",
+            "강조 메뉴": data.get("featured_menus") or [],
             "warnings": data.get("warnings", []),
         }
 
@@ -447,8 +447,7 @@ def _build_checklist_items(results: Dict[str, dict], facts: dict) -> List[str]:
     if "image" in results:
         img_res = results["image"]
         if img_res.get("success") and not img_res.get("used_fallback"):
-            path = (facts.get("image") or {}).get("파일경로") or "경로 확인"
-            items.append(f"포스터 확인 후 게시 ({path})")
+            items.append("포스터 저장 후 인스타에 게시")
         else:
             items.append("포스터 직접 제작 필요 (이미지 생성 실패)")
 
@@ -569,16 +568,17 @@ def node_reporter(state: OfficeState) -> OfficeState:
     else:
         try:
             prompt = f"""당신은 '{get_store_name()}' 사장님의 AI 비서실장입니다.
-아래 [사실 목록]에 포함된 정상 결과만 바탕으로 최대 2문장, 80자 이내로 핵심만 간결하게 요약하세요.
+아래 [사실 목록]을 바탕으로 사장님께 무엇을 준비했는지 보고하는 2문장 이내(80자 이내)의 짧은 한국어 보고를 작성하세요.
 
 [엄격한 작성 규칙]
-1. 반드시 최대 2문장, 공백 포함 80자 이내로 아주 짧게 쓰세요. 발주표와 체크리스트는 별도 카드로 표시됩니다.
-2. '완료'라는 단어 자체를 절대 쓰지 마세요.
-3. 실패하거나 폴백된 작업은 위 경고 카드에 표시되므로 요약에서 절대 언급하지 마세요.
-4. 발주는 사장님이 직접 실행하므로 '발주 제안'이라고 표현하세요.
-5. 내부 판단 기준('20% 이상', '최고최저 차이' 등)을 문장에 노출하지 마세요. 요일별 차이는 금액으로만 말하세요.
-6. [사실 목록]에 없는 매장 정책, 손님 특성, 요일 특성을 절대 지어내지 마세요.
-7. 사실 목록의 키 이름이나 밑줄(_) 표기는 그대로 쓰지 말고 자연스러운 한국어로 풀어 쓰세요.
+1. 반드시 사장님에게 하는 보고체("~을 제안드리고 ~를 준비했어요")로 최대 2문장, 80자 이내로 쓰세요.
+2. 손님용 홍보 문구·인스타 문구·광고 카피를 요약에 옮겨 쓰지 마세요.
+3. '완료'라는 단어 자체를 절대 쓰지 마세요.
+4. 실패하거나 폴백된 작업은 위 경고 카드에 표시되므로 요약에서 절대 언급하지 마세요.
+5. 발주는 사장님이 직접 실행하므로 '발주 제안'이라고 표현하세요.
+6. 내부 판단 기준('20% 이상', '최고최저 차이' 등)을 문장에 노출하지 마세요. 요일별 차이는 금액으로만 말하세요.
+7. [사실 목록]에 없는 에이전트 작업, 매장 정책, 손님 특성, 요일 특성을 절대 지어내지 마세요.
+8. 사실 목록의 키 이름이나 밑줄(_) 표기는 그대로 쓰지 말고 자연스러운 한국어로 풀어 쓰세요.
 
 [사장님 요청] {state['query']}
 [사실 목록] {json.dumps(summary_facts, ensure_ascii=False)}"""

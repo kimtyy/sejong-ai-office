@@ -391,25 +391,69 @@ if page == "home":
             if order_meta.get("cost_warning"):
                 render_alert_card(f"⚠️ 총액 주의: {order_meta['cost_warning']}", is_fail=False)
 
-        # ④ 🖼️ 포스터 카드
+        # ④ 🖼️ 포스터 카드 (+ 저장 버튼)
         if "image" in results:
             img_data = results["image"].get("data") or {}
             img_url = img_data.get("url")
-            if img_url and (str(img_url).startswith("http") or Path(str(img_url)).is_file()):
+            img_path = Path(str(img_url)) if img_url else None
+            if img_url and (str(img_url).startswith("http") or (img_path and img_path.is_file())):
                 with st.container(key="poster_card"):
                     st.markdown('<div class="ao-card-title">🖼️ 포스터</div>', unsafe_allow_html=True)
                     st.image(str(img_url), width="stretch")
+                    if img_path and img_path.is_file():
+                        st.download_button(
+                            "⬇️ 포스터 저장",
+                            data=img_path.read_bytes(),
+                            file_name=f"seolmaek_poster_{today_kst().strftime('%Y%m%d')}.png",
+                            mime="image/png",
+                            width="stretch",
+                        )
             else:
                 render_alert_card("캔바·미리캔버스 등에서 아래 설명으로 직접 만들 수 있어요", is_fail=False)
-                st.code(img_data.get("prompt", ""), language=None)
+                st.code(img_data.get("prompt", ""), language=None, wrap_lines=True)
 
-        # ⑤ 📣 인스타 글 카드
+        # ⑤ ✍️ 홍보 콘텐츠 카드 (인스타 / 블로그 / 쇼츠 3탭 + 줄바꿈 복사 박스)
         if "content" in results:
             cdata = results["content"].get("data") or {}
-            if cdata.get("instagram"):
-                with st.container(key="insta_card"):
-                    st.markdown('<div class="ao-card-title">📣 인스타 글</div>', unsafe_allow_html=True)
-                    st.code(cdata["instagram"], language=None)
+            if cdata:
+                with st.container(key="promo_card"):
+                    st.markdown('<div class="ao-card-title">✍️ 홍보 콘텐츠</div>', unsafe_allow_html=True)
+                    p_tab1, p_tab2, p_tab3 = st.tabs(["인스타", "블로그", "쇼츠"])
+
+                    with p_tab1:
+                        insta_text = (cdata.get("instagram") or "").strip()
+                        if insta_text:
+                            st.write(insta_text)
+                            st.caption("복사하기")
+                            st.code(insta_text, language=None, wrap_lines=True)
+                        else:
+                            st.caption("인스타그램 문구가 없습니다.")
+
+                    with p_tab2:
+                        blog_title = (cdata.get("blog_title") or "").strip()
+                        blog_intro = (cdata.get("blog_intro") or "").strip()
+                        if blog_title:
+                            st.markdown(f"**{blog_title}**")
+                        if blog_intro:
+                            st.write(blog_intro)
+                        blog_copy = "\n\n".join(x for x in (blog_title, blog_intro) if x)
+                        if blog_copy:
+                            st.caption("복사하기")
+                            st.code(blog_copy, language=None, wrap_lines=True)
+                        else:
+                            st.caption("블로그 문구가 없습니다.")
+
+                    with p_tab3:
+                        shorts_lines = _format_shorts_lines(cdata.get("shorts_script"))
+                        if shorts_lines:
+                            for idx, line in enumerate(shorts_lines, start=1):
+                                st.write(f"{idx}. {line}")
+                            shorts_copy = "\n".join(f"{idx}. {line}" for idx, line in enumerate(shorts_lines, 1))
+                            st.caption("복사하기")
+                            st.code(shorts_copy, language=None, wrap_lines=True)
+                        else:
+                            st.caption("쇼츠 대본이 없습니다.")
+
             for w in cdata.get("warnings") or []:
                 render_alert_card(f"⚠️ {w}", is_fail=False)
 
@@ -465,23 +509,11 @@ if page == "home":
                     st.markdown("**매출 분석**")
                     st.write(insight)
 
-            if "content" in results and results["content"].get("data"):
-                cdata = results["content"]["data"]
-                if cdata.get("blog_title"):
-                    st.markdown(f"**블로그 제목:** {cdata['blog_title']}")
-                if cdata.get("blog_intro"):
-                    st.write(cdata["blog_intro"])
-                shorts_lines = _format_shorts_lines(cdata.get("shorts_script"))
-                if shorts_lines:
-                    st.markdown("**15초 쇼츠 대본**")
-                    for idx, line in enumerate(shorts_lines, start=1):
-                        st.write(f"{idx}. {line}")
-
             if "image" in results and results["image"].get("success"):
                 img_prompt = (results["image"].get("data") or {}).get("prompt")
                 if img_prompt:
                     st.markdown("**사용한 이미지 프롬프트**")
-                    st.code(img_prompt, language=None)
+                    st.code(img_prompt, language=None, wrap_lines=True)
 
             ev_list = parts.get("events") or []
             if ev_list:
@@ -535,7 +567,7 @@ elif page == "customer":
             tone="gold",
         )
         st.caption("문자·카톡 복사")
-        st.code(answer_text, language=None)
+        st.code(answer_text, language=None, wrap_lines=True)
         if last_res.get("used_fallback"):
             render_alert_card(f"🔁 폴백 답변: {last_res.get('message', '')}", is_fail=False)
 

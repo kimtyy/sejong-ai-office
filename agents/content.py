@@ -11,7 +11,7 @@ from typing import List
 
 from pydantic import BaseModel, Field
 
-from .core import AgentResult, ask_llm
+from .core import AgentResult, ask_llm, today_kst
 from .datasource import get_top_menus
 from .store_profile import get_store_info, get_store_name
 
@@ -33,6 +33,53 @@ class PromoContent(BaseModel):
         default_factory=list,
         description="요청문에 매장 정보에 없는 할인·이벤트·혜택이 포함된 경우 '매장 정보에 없는 할인 요청: ...' 형식의 경고 목록",
     )
+    featured_menus: List[str] = Field(
+        default_factory=list,
+        description="홍보글에서 강조한 실제 매장 메뉴 이름 목록 (2~3개)",
+    )
+
+
+def _season_ko(month: int) -> str:
+    """월(1~12)을 한국 계절명으로 변환한다."""
+    if month in (12, 1, 2):
+        return "겨울"
+    if month in (3, 4, 5):
+        return "봄"
+    if month in (6, 7, 8):
+        return "여름"
+    return "가을"
+
+
+def _get_weather_brief() -> str:
+    """Open-Meteo 예보를 짧게 요약해 반환한다. 실패 시 빈 문자열을 돌려준다."""
+    try:
+        from .order import get_weather
+
+        w_list = get_weather(days=3)
+        parts = [
+            f"{w['날짜']}: 최고 {w['최고']}°C / 최저 {w['최저']}°C / 강수확률 {w['강수확률']}%"
+            for w in w_list
+        ]
+        return ", ".join(parts)
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _check_wrong_season_warning(data: dict, current_season: str, existing_warnings: List[str]) -> List[str]:
+    """현재 계절과 다른 계절 단어(봄/여름/가을/겨울)가 문장이나 해시태그에 들어가면 경고를 추가한다."""
+    warnings = list(existing_warnings)
+    other_seasons = [s for s in ("봄", "여름", "가을", "겨울") if s != current_season]
+    texts = [
+        str(data.get("instagram") or ""),
+        str(data.get("blog_title") or ""),
+        str(data.get("blog_intro") or ""),
+        " ".join(str(x) for x in (data.get("shorts_script") or [])),
+    ]
+    joined = "\n".join(texts)
+    found = [s for s in other_seasons if s in joined]
+    if found:
+        warnings.append(f"현재 계절({current_season})과 맞지 않는 표현 포함: {', '.join(found)}")
+    return warnings
 
 
 def _check_missing_discount_warning(task: str, store_info: str, existing_warnings: List[str]) -> List[str]:
@@ -62,19 +109,28 @@ def content_agent(req: dict) -> AgentResult:
     top_menus = get_top_menus(days=28, n=8).to_dict(orient="records")
     task = req.get("task", "")
 
+    # 오늘 날짜(KST), 요일, 계절, 날씨 예보 요약 준비
+    today = today_kst()
+    weekday_ko = "월화수목금토일"[today.weekday()]
+    season = _season_ko(today.month)
+    weather_brief = _get_weather_brief()
+    weather_line = f"\n[날씨 예보] {weather_brief}" if weather_brief else ""
+
     prompt = f"""당신은 소상공인 매장의 SNS 마케터입니다.
-아래 [매장 정보], [최근 4주 인기 메뉴 상위 8개], 앞선 분석 결과를 참고해 홍보 콘텐츠를 만드세요.
+아래 [오늘 날짜·계절], [매장 정보], [최근 4주 인기 메뉴 상위 8개], 앞선 분석 결과를 참고해 홍보 콘텐츠를 만드세요.
 
 [작성 규칙]
 1. instagram, blog_title, blog_intro, shorts_script는 모두 반드시 한국어로 작성하세요. 해시태그도 한국어 위주로 쓰세요. image_prompt만 영어로 작성합니다.
-2. 메뉴 이름과 가격은 [매장 정보]와 [최근 4주 인기 메뉴 상위 8개]에 적힌 그대로만 사용하세요. 없는 메뉴나 가격을 지어내지 마세요.
-3. 인스타그램 게시글과 15초 쇼츠 대본에는 [최근 4주 인기 메뉴 상위 8개] 또는 [매장 정보]의 실제 메뉴 이름을 반드시 2개 이상 구체적으로 쓰세요.
-4. 실제 매장 메뉴와 무관한 이모지(예: 메뉴에 피자가 없는데 🍕 등)는 절대 쓰지 마세요.
-5. 할인·이벤트·혜택은 [매장 정보]에 명확히 적힌 것만 언급하세요. 요청문에 할인 내용이 있더라도 [매장 정보]에 없거나 '(사장님 확인 필요)'로 비어 있으면 홍보글에 절대 쓰지 말고, warnings에 "매장 정보에 없는 할인 요청: <요청 내용>"을 추가하세요.
-6. 과장 광고를 피하고 [매장 정보]에 없는 매장 특성이나 손님층을 지어내지 마세요.
-7. [매장 정보]의 표현을 임의로 바꾸지 마세요. 예를 들어 '예약 가능'을 '예약 필수'처럼 강하게 바꾸거나 매장 정보에 없는 조건을 붙이지 마세요.
-8. image_prompt는 음식·음료·매장 분위기만 영어로 묘사합니다. 사람, 인물, 특정 직업, 할인, 간판, 글자에 관한 내용은 넣지 않습니다.
+2. 현재는 {season}({today.month}월)입니다. 계절과 날씨에 맞지 않는 표현(예: 겨울에 '시원한 여름', '#여름음료' 등 다른 계절 표현)을 절대 쓰지 마세요.
+3. 메뉴 이름과 가격은 [매장 정보]와 [최근 4주 인기 메뉴 상위 8개]에 적힌 그대로만 사용하세요. 없는 메뉴나 가격을 지어내지 마세요.
+4. 인스타그램 게시글과 15초 쇼츠 대본에는 [최근 4주 인기 메뉴 상위 8개] 또는 [매장 정보]의 실제 메뉴 이름을 반드시 2개 이상 구체적으로 쓰고, 강조한 메뉴 이름을 featured_menus에 넣으세요.
+5. 실제 매장 메뉴와 무관한 이모지(예: 메뉴에 피자가 없는데 🍕 등)는 절대 쓰지 마세요.
+6. 할인·이벤트·혜택은 [매장 정보]에 명확히 적힌 것만 언급하세요. 요청문에 할인 내용이 있더라도 [매장 정보]에 없거나 '(사장님 확인 필요)'로 비어 있으면 홍보글에 절대 쓰지 말고, warnings에 "매장 정보에 없는 할인 요청: <요청 내용>"을 추가하세요.
+7. 과장 광고를 피하고 [매장 정보]에 없는 매장 특성이나 손님층을 지어내지 마세요.
+8. [매장 정보]의 표현을 임의로 바꾸지 마세요. 예를 들어 '예약 가능'을 '예약 필수'처럼 강하게 바꾸거나 매장 정보에 없는 조건을 붙이지 마세요.
+9. image_prompt는 음식·음료·매장 분위기만 영어로 묘사합니다. 사람, 인물, 특정 직업, 할인, 간판, 글자에 관한 내용은 넣지 않습니다.
 
+[오늘 날짜·계절] {today} ({weekday_ko}요일), {season}{weather_line}
 [요청] {task}
 [최근 4주 인기 메뉴 상위 8개] {json.dumps(top_menus, ensure_ascii=False)}
 [매장 정보] {store_info}
@@ -82,7 +138,9 @@ def content_agent(req: dict) -> AgentResult:
 {parser.get_format_instructions()}"""
     content = parser.parse(ask_llm(prompt))
     data = content.model_dump()
-    data["warnings"] = _check_missing_discount_warning(task, store_info, data.get("warnings", []))
+    warnings = _check_missing_discount_warning(task, store_info, data.get("warnings", []))
+    warnings = _check_wrong_season_warning(data, season, warnings)
+    data["warnings"] = warnings
     return AgentResult(
         agent="content",
         success=True,
@@ -109,6 +167,7 @@ def content_fallback(req: dict, err: str) -> AgentResult:
         ],
         "image_prompt": "warm evening table with cold draft beer glasses and Korean pub side dishes in a cozy neighborhood pub",
         "warnings": [],
+        "featured_menus": [],
     }
     return AgentResult(
         agent="content",

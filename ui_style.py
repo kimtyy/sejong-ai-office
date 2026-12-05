@@ -169,7 +169,7 @@ def apply_style() -> None:
         /* Streamlit 컨테이너를 카드처럼 통일 (.st-key-todo_card 등) */
         .st-key-todo_card,
         .st-key-poster_card,
-        .st-key-insta_card,
+        .st-key-promo_card,
         .st-key-settings_faults,
         .st-key-settings_info {
             background: var(--card-white);
@@ -178,6 +178,22 @@ def apply_style() -> None:
             padding: 16px 20px;
             margin-bottom: 12px;
             border: 1px solid rgba(27, 42, 65, 0.06);
+        }
+
+        /* 복사 박스(st.code)가 360px 모바일에서도 가로로 잘리지 않고 자동 줄바꿈되도록 처리 */
+        [data-testid="stCodeBlock"] pre,
+        [data-testid="stCodeBlock"] code,
+        .stCode pre,
+        .stCode code {
+            white-space: pre-wrap !important;
+            word-break: break-word !important;
+            overflow-wrap: anywhere !important;
+        }
+
+        /* 홍보 카드 내부 작은 탭 스타일 */
+        .st-key-promo_card .stTabs [data-baseweb="tab"] {
+            font-size: 13px !important;
+            padding: 6px 12px !important;
         }
 
         /* KPI 3열 그리드 (데스크톱·모바일 모두 3열 유지) */
