@@ -6,11 +6,14 @@
 
 from __future__ import annotations
 
+import os
+import time
+
 import pandas as pd
 
 from agents import image as image_mod
 from agents import supervisor as supervisor_mod
-from agents.core import LOG
+from agents.core import LOG, now_kst, today_kst
 from agents.customer import _extract_menu_section
 from agents.datasource import current_mode
 from agents.store_profile import get_store_info
@@ -69,6 +72,7 @@ def print_result(title: str, state: dict, show_log: bool = False, show_customer_
         print(f"  - recent_weekly_avg: {avg:,}원" if avg is not None else "  - recent_weekly_avg: None")
         print(f"  - cost_warning: {odata.get('cost_warning')}")
         print(f"  - missing_frequent_items: {odata.get('missing_frequent_items', [])}")
+        print(f"  - adjusted_items: {odata.get('adjusted_items', [])}")
 
     if "content" in results and results["content"].get("data"):
         cdata = results["content"]["data"]
@@ -136,6 +140,39 @@ def main() -> None:
         print_result("시나리오 5: Supervisor 폴백 시연 (규칙 기반 sales)", state5)
     finally:
         supervisor_mod.supervisor_plan_llm = orig_plan_llm
+
+    # 6-D 검증 1: 시나리오 1을 3회 반복 실행해 총액·품목 일관성 확인
+    print("\n" + "=" * 68)
+    print("[6-D 검증 1: 시나리오 1 3회 반복 실행 (발주 총액·품목 일관성)]")
+    print("=" * 68)
+    for run_idx in range(1, 4):
+        st_rep = run_office("내일 풍원식품 발주 준비해줘")
+        odata = ((st_rep.get("results") or {}).get("order") or {}).get("data") or {}
+        items = (odata.get("plan") or {}).get("items") or []
+        item_str = ", ".join(f"{it['item']}×{it['qty']}" for it in items)
+        tc = odata.get("total_cost")
+        tc_str = f"{tc:,}원" if tc is not None else "None"
+        print(f"  [{run_idx}회] 총액: {tc_str} | 품목: {item_str}")
+        if odata.get("adjusted_items"):
+            print(f"        제외·조정: {odata['adjusted_items']}")
+
+    # 6-D 검증 2: TZ=UTC 환경에서도 today_kst()가 한국 날짜를 반환하는지 확인
+    print("\n" + "=" * 68)
+    print("[6-D 검증 2: TZ=UTC 상태에서 today_kst() 확인]")
+    print("=" * 68)
+    orig_tz = os.environ.get("TZ")
+    try:
+        os.environ["TZ"] = "UTC"
+        if hasattr(time, "tzset"):
+            time.tzset()
+        print(f"  TZ={os.environ.get('TZ')} | today_kst()={today_kst()} | now_kst()={now_kst().strftime('%Y-%m-%d %H:%M:%S %Z')}")
+    finally:
+        if orig_tz is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = orig_tz
+        if hasattr(time, "tzset"):
+            time.tzset()
 
 
 if __name__ == "__main__":

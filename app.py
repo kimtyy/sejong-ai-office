@@ -18,7 +18,7 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
-from agents.core import LOG, get_secret
+from agents.core import LOG, get_secret, today_kst
 from agents.datasource import (
     clear_cache,
     current_mode,
@@ -148,7 +148,7 @@ def _compute_kpi_summary(daily: pd.DataFrame, purchases: pd.DataFrame, liquor: p
         if c30 is not None and c60 is not None:
             out["cost_diff_pp"] = round(c30 - c60, 1)
 
-    today = date.today()
+    today = today_kst()
     days_to_thu = (3 - today.weekday()) % 7
     out["next_order_label"] = "목 D-day" if days_to_thu == 0 else f"목 D-{days_to_thu}"
 
@@ -453,6 +453,11 @@ if page == "home":
                     st.dataframe(df_o[cols], hide_index=True, width="stretch")
                 if odata.get("missing_frequent_items"):
                     st.caption(f"자주 주문 품목 누락 확인: {', '.join(odata['missing_frequent_items'])}")
+                adjusted = odata.get("adjusted_items") or odata.get("adjustments") or []
+                if adjusted:
+                    st.markdown("**발주 검증 제외·조정 내역**")
+                    for adj in adjusted:
+                        st.write(f"- {adj}")
 
             if "sales" in results and results["sales"].get("data"):
                 insight = results["sales"]["data"].get("insight")

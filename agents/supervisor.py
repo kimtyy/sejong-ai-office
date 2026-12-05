@@ -15,7 +15,7 @@ from typing import Dict, List, Optional, TypedDict
 import pandas as pd
 from pydantic import BaseModel, Field
 
-from .core import LOG, ask_llm, log
+from .core import LOG, ask_llm, log, today_kst
 from .datasource import current_mode, get_daily, get_events, get_purchases
 from .faults import FAULTS
 from .registry import REGISTRY, run_agent
@@ -140,7 +140,7 @@ def _get_upcoming_events(days: int = 14) -> List[dict]:
     if df.empty:
         return []
 
-    today = date.today()
+    today = today_kst()
     horizon = today + timedelta(days=days)
     upcoming: List[dict] = []
 

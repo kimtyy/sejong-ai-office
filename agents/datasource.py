@@ -13,7 +13,7 @@ from typing import Callable, Dict, Tuple
 
 import pandas as pd
 
-from .core import get_secret, log
+from .core import get_secret, log, today_kst
 from .data import make_sample_data
 from .faults import FAULTS
 
@@ -91,7 +91,7 @@ def _demo_purchases() -> pd.DataFrame:
 
 def _demo_events() -> pd.DataFrame:
     """MENU_FAQ 및 매장 특성에 맞춘 예시 이벤트 목록을 반환한다."""
-    today = date.today()
+    today = today_kst()
     rows = [
         {
             "start_date": pd.Timestamp(today - timedelta(days=5)),
@@ -161,7 +161,7 @@ def _demo_top_menus(days: int = 28, n: int = 15) -> pd.DataFrame:
 
 def _demo_liquor_orders() -> pd.DataFrame:
     """데모 모드용 최근 8주 주류 발주 영수증 품목 예시를 생성한다."""
-    today = date.today()
+    today = today_kst()
     # 가장 최근 목요일 기준으로 8주치 생성
     days_since_thu = (today.weekday() - 3) % 7
     last_thu = today - timedelta(days=days_since_thu)
@@ -312,7 +312,7 @@ def get_top_menus(days: int = 28, n: int = 15) -> pd.DataFrame:
     """최근 days일 동안 판매량 상위 n개 메뉴 DataFrame[name, category, quantity, amount]을 반환한다."""
 
     def _store() -> pd.DataFrame:
-        cutoff = date.today() - timedelta(days=int(days))
+        cutoff = today_kst() - timedelta(days=int(days))
         sql = """
             SELECT name, category, SUM(quantity) AS quantity, SUM(amount) AS amount
             FROM ai_office.menu_sales

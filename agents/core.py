@@ -8,14 +8,31 @@ from __future__ import annotations
 
 import os
 import time
-from datetime import datetime
-from typing import Any, Callable, List, Optional
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Callable, Dict, List, Optional
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from dotenv import load_dotenv
 from pydantic import BaseModel
 
 # .env 파일에서 환경변수(OPENAI_API_KEY 등) 불러오기
 load_dotenv()
+
+# 한국 표준시(Asia/Seoul) 고정 타임존 (클라우드 UTC 서버 대응)
+try:
+    KST = ZoneInfo("Asia/Seoul")
+except ZoneInfoNotFoundError:
+    KST = timezone(timedelta(hours=9))
+
+
+def now_kst() -> datetime:
+    """한국 표준시(Asia/Seoul) 기준 현재 시각을 반환한다."""
+    return datetime.now(KST)
+
+
+def today_kst() -> date:
+    """한국 표준시(Asia/Seoul) 기준 오늘 날짜를 반환한다."""
+    return now_kst().date()
 
 # ------------------------------------------------------------------
 # 0. 기본 설정
@@ -30,8 +47,8 @@ LOG: List[str] = []
 
 
 def log(msg: str) -> None:
-    """현재 시각과 함께 실행 로그를 기록하고 콘솔에 출력한다."""
-    line = f"[{datetime.now().strftime('%H:%M:%S')}] {msg}"
+    """한국 표준시(KST) 현재 시각과 함께 실행 로그를 기록하고 콘솔에 출력한다."""
+    line = f"[{now_kst().strftime('%H:%M:%S')}] {msg}"
     LOG.append(line)
     print(line)
 
@@ -116,21 +133,21 @@ def safe_execute(
 # ------------------------------------------------------------------
 # 2. LLM 호출 도우미
 # ------------------------------------------------------------------
-_llm = None
+_llms: Dict[float, Any] = {}
 
 
-def get_llm():
-    """LangChain ChatOpenAI 인스턴스를 지연 초기화하여 반환한다."""
-    global _llm
-    if _llm is None:
+def get_llm(temperature: float = 0.4):
+    """temperature별 LangChain ChatOpenAI 인스턴스를 지연 초기화하여 반환한다."""
+    temp_key = round(float(temperature), 2)
+    if temp_key not in _llms:
         from langchain_openai import ChatOpenAI
 
-        _llm = ChatOpenAI(model=MODEL, temperature=0.4, timeout=40)
-    return _llm
+        _llms[temp_key] = ChatOpenAI(model=MODEL, temperature=temp_key, timeout=40)
+    return _llms[temp_key]
 
 
-def ask_llm(prompt: str) -> str:
+def ask_llm(prompt: str, temperature: float = 0.4) -> str:
     """API 키를 확인한 뒤 LLM에 프롬프트를 보내고 응답 텍스트를 반환한다."""
     if not has_api_key():
         raise RuntimeError("OPENAI_API_KEY 없음")
-    return get_llm().invoke(prompt).content
+    return get_llm(temperature=temperature).invoke(prompt).content

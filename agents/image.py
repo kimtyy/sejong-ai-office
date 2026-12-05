@@ -8,10 +8,9 @@ from __future__ import annotations
 
 import base64
 import os
-from datetime import datetime
 from pathlib import Path
 
-from .core import AgentResult, get_secret, has_api_key
+from .core import AgentResult, get_secret, has_api_key, now_kst
 from .faults import FAULTS
 
 # 이미지 생성 모델명 (환경변수/st.secrets의 IMAGE_MODEL 우선 사용, 실패 시연 시 외부 변경 가능)
@@ -64,7 +63,7 @@ def image_agent(req: dict) -> AgentResult:
     if not url and getattr(img, "b64_json", None):
         out_dir = Path("outputs")
         out_dir.mkdir(parents=True, exist_ok=True)
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        timestamp = now_kst().strftime("%Y%m%d_%H%M%S")
         path = out_dir / f"poster_{timestamp}.png"
         with open(path, "wb") as f:
             f.write(base64.b64decode(img.b64_json))

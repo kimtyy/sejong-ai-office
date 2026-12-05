@@ -4,7 +4,7 @@
 """
 
 from .content import PromoContent, content_agent, content_fallback
-from .core import AgentResult, ask_llm, get_secret, has_api_key, log, safe_execute
+from .core import AgentResult, ask_llm, get_secret, has_api_key, log, now_kst, safe_execute, today_kst
 from .customer import customer_agent, customer_fallback, get_vectorstore
 from .data import DATA, MENU_FAQ, ORDER_CATALOG, make_sample_data, set_data
 from .datasource import clear_cache, current_mode, get_daily, get_events, get_liquor_orders, get_purchases, get_top_menus
@@ -22,7 +22,9 @@ __all__ = [
     "get_secret",
     "has_api_key",
     "log",
+    "now_kst",
     "safe_execute",
+    "today_kst",
     "DATA",
     "MENU_FAQ",
     "ORDER_CATALOG",

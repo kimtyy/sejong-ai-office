@@ -13,3 +13,4 @@ altair
 python-dotenv
 openai
 psycopg[binary]
+tzdata

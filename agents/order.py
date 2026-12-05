@@ -14,7 +14,7 @@ from typing import Dict, List, Optional, Tuple
 import pandas as pd
 from pydantic import BaseModel, Field
 
-from .core import LAT, LON, AgentResult, ask_llm, log
+from .core import LAT, LON, AgentResult, ask_llm, log, today_kst
 from .datasource import get_events, get_liquor_orders, get_purchases, get_top_menus
 from .faults import FAULTS
 from .sales import sales_stats
@@ -81,7 +81,7 @@ def seasonal_weather_guess(days: int = 4) -> List[dict]:
     }
     out = []
     for i in range(days):
-        d = date.today() + timedelta(days=i)
+        d = today_kst() + timedelta(days=i)
         hi, lo = normal[d.month]
         out.append({"날짜": str(d), "최고": hi, "최저": lo, "강수확률": None, "비고": "평년값(추정)"})
     return out
@@ -131,6 +131,60 @@ def _is_frequent_item(spec: dict) -> bool:
     if cnt is None or not total:
         return False
     return cnt >= (total / 2)
+
+
+def _is_infrequent_item(spec: dict) -> bool:
+    """전체 기간의 절반 미만으로 주문한 비정기 품목인지 판별한다."""
+    cnt, total = _parse_ordered_weeks(spec.get("ordered_weeks"))
+    if cnt is None or not total:
+        return False
+    return cnt < (total / 2)
+
+
+def _parse_typical_upper(raw) -> Optional[int]:
+    """typical 값('3~5', '1', 2 등)에서 평소 주문량 상한(int)을 추출한다."""
+    if raw is None:
+        return None
+    nums = re.findall(r"\d+", str(raw))
+    if not nums:
+        return None
+    return max(int(n) for n in nums)
+
+
+def _is_item_mentioned_in_request(item_name: str, req_task: str) -> bool:
+    """사장님 요청문에 해당 품목 이름이 직접 포함되어 있는지 확인한다."""
+    if not req_task or not item_name:
+        return False
+    if item_name in req_task:
+        return True
+    # '진로 20병'처럼 수량/단위가 붙은 품목명일 경우 앞쪽 핵심 브랜드명(2글자 이상)도 확인
+    first_token = item_name.split("(")[0].strip().split()[0]
+    return len(first_token) >= 2 and first_token in req_task
+
+
+def _has_upcoming_up_event(days: int = 14) -> bool:
+    """오늘(KST)~days일 이내 시작하는 매장 사정 중 impact가 'up'인 일정이 있는지 확인한다."""
+    df = get_events()
+    if df.empty:
+        return False
+    today = today_kst()
+    horizon = today + timedelta(days=days)
+    for _, row in df.iterrows():
+        if str(row.get("impact", "")).strip().lower() != "up":
+            continue
+        sd = row["start_date"].date() if hasattr(row["start_date"], "date") else date.fromisoformat(str(row["start_date"])[:10])
+        recurring = bool(row.get("recurring_yearly", False))
+        candidates = [sd]
+        if recurring:
+            candidates = []
+            for yr in (today.year, today.year + 1):
+                try:
+                    candidates.append(sd.replace(year=yr))
+                except ValueError:
+                    candidates.append(sd.replace(year=yr, day=28))
+        if any(today <= c <= horizon for c in candidates):
+            return True
+    return False
 
 
 def _get_recent_alcohol_weekly_avg(weeks: int = 8) -> Optional[int]:
@@ -270,30 +324,53 @@ def order_agent(req: dict) -> AgentResult:
 [매장 이벤트] {json.dumps(events, ensure_ascii=False)}
 [최근 4주 많이 팔린 메뉴] {json.dumps(top_menus, ensure_ascii=False)}
 {parser.get_format_instructions()}"""
-    plan = parser.parse(ask_llm(prompt))
+    # 발주 에이전트는 결과 흔들림을 줄이기 위해 temperature=0.1 적용
+    plan = parser.parse(ask_llm(prompt, temperature=0.1))
 
-    # LLM 응답을 코드로 검증 (목록 외 품목 제거, 최대 수량 초과 조정)
+    # LLM 응답을 코드로 강제 검증
+    # 1) 목록 외 품목 제거
+    # 2) ordered_weeks 절반 미만 품목 제외 (사장님 요청문에 직접 언급된 경우만 유지)
+    # 3) typical 상한 초과 시 상한으로 낮춤 (골든크로스 또는 다가오는 impact='up' 이벤트 시 max_qty까지 허용)
+    req_task = str(req.get("task") or "")
+    is_golden_cross = "골든크로스" in str(stats.get("이평선_신호") or "")
+    allow_max_qty = is_golden_cross or _has_upcoming_up_event(days=14)
+
     catalog_map = {c["item"]: c for c in catalog}
     validated_items = []
-    adjustments = []
+    adjusted_items = []
 
     for it in plan.items:
         if it.item not in catalog_map:
             log(f"⚠️ order: 목록에 없는 품목 제거: {it.item}")
-            adjustments.append(f"제거: {it.item} (목록에 없는 품목)")
+            adjusted_items.append(f"제거: {it.item} (목록에 없는 품목)")
             continue
 
         spec = catalog_map[it.item]
+
+        if _is_infrequent_item(spec) and not _is_item_mentioned_in_request(it.item, req_task):
+            log(f"⚠️ order: 자주 주문하지 않는 품목 제외: {it.item}")
+            adjusted_items.append(f"제외: {it.item} (주문 빈도 절반 미만)")
+            continue
+
         qty = int(it.qty)
         max_qty = int(spec.get("max_qty", 0))
         if max_qty > 0 and qty > max_qty:
             log(f"⚠️ order: 최대 수량 초과로 조정: {it.item} ({qty} → {max_qty})")
-            adjustments.append(f"조정: {it.item} ({qty} → {max_qty} {spec['unit']}, max_qty 초과)")
+            adjusted_items.append(f"조정: {it.item} ({qty} → {max_qty} {spec['unit']}, max_qty 초과)")
             qty = max_qty
         elif qty < 1:
             log(f"⚠️ order: 최소 수량 미만으로 조정: {it.item} ({qty} → 1)")
-            adjustments.append(f"조정: {it.item} ({qty} → 1 {spec['unit']}, 최소 수량 미만)")
+            adjusted_items.append(f"조정: {it.item} ({qty} → 1 {spec['unit']}, 최소 수량 미만)")
             qty = 1
+
+        if not allow_max_qty:
+            typical_upper = _parse_typical_upper(spec.get("typical"))
+            if typical_upper is not None and qty > typical_upper:
+                log(f"⚠️ order: 평소 주문 상한 초과로 조정: {it.item} ({qty} → {typical_upper})")
+                adjusted_items.append(
+                    f"조정: {it.item} ({qty} → {typical_upper} {spec['unit']}, 평소 상한 초과)"
+                )
+                qty = typical_upper
 
         validated_items.append(
             {
@@ -309,7 +386,8 @@ def order_agent(req: dict) -> AgentResult:
         log("⚠️ order: 검증 후 남은 품목이 0개 → 기본 발주표(폴백)로 대체")
         fb = order_fallback(req, "검증 후 유효한 발주 품목 없음")
         fb.used_fallback = True
-        fb.data["adjustments"] = adjustments
+        fb.data["adjusted_items"] = adjusted_items
+        fb.data["adjustments"] = adjusted_items
         return fb
 
     # 자주 주문하는 기본 품목이 발주 목록에서 빠졌는지 코드 검증 및 로그 기록
@@ -318,7 +396,7 @@ def order_agent(req: dict) -> AgentResult:
     if missing_frequent:
         log(f"⚠️ order: 자주 주문 품목 누락 확인 필요: {', '.join(missing_frequent)}")
 
-    # 발주 총액은 LLM이 아니라 코드로 계산하고, 최근 8주 주간 평균과 비교해 경고 점검
+    # 발주 총액은 LLM이 아니라 코드로 계산하고, 최근 8회 발주 평균과 비교해 경고 점검
     total_cost, price_excluded = _calc_total_cost(validated_items, catalog_map)
     cost_warning = _evaluate_cost_warning(total_cost, recent_weekly_avg)
 
@@ -336,7 +414,8 @@ def order_agent(req: dict) -> AgentResult:
             "cost_warning": cost_warning,
             "price_excluded_items": price_excluded,
             "missing_frequent_items": missing_frequent,
-            "adjustments": adjustments,
+            "adjusted_items": adjusted_items,
+            "adjustments": adjusted_items,
         },
         message="발주 제안 완료",
     )
@@ -408,6 +487,7 @@ def order_fallback(req: dict, err: str) -> AgentResult:
             "last_order": last_order,
             "cost_warning": cost_warning,
             "price_excluded_items": price_excluded,
+            "adjusted_items": [],
             "adjustments": [],
         },
         message="규칙 기반 기본 발주표 제공 (폴백)",

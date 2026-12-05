@@ -12,6 +12,8 @@ from typing import Optional
 import numpy as np
 import pandas as pd
 
+from .core import today_kst
+
 
 def make_sample_data(
     days: int = 180,
@@ -26,7 +28,7 @@ def make_sample_data(
       - 월말(급여일 전후) 매출 소폭 상승
     """
     rng = np.random.default_rng(seed)
-    end = end or date.today() - timedelta(days=1)
+    end = end or today_kst() - timedelta(days=1)
     dates = [end - timedelta(days=i) for i in range(days)][::-1]
 
     # 요일별 가중치 (0=월요일 휴무 ~ 6=일요일)
