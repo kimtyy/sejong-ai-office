@@ -371,8 +371,9 @@ def _get_cost_ratio_60d() -> Optional[float]:
     return round(float(mat_sum) / float(sales_sum) * 100, 1)
 
 
-def _sanitize_summary(text: str, has_failure: bool) -> str:
-    """코드 안전장치: AI 요약에서 '완료' 포함 문장을 제거하고, 실패가 있으면 '성공' 포함 문장도 제거한다."""
+def _sanitize_summary(text: str, failed_agents: Optional[set] = None) -> str:
+    """코드 안전장치: '완료' 포함 문장을 제거하고, 실패·폴백 에이전트 관련 금지 키워드 문장도 제거한다."""
+    failed = failed_agents or set()
     raw_sentences = re.split(r"(?<=[.!?])\s+|\n+", text.strip())
     kept: List[str] = []
     for s in raw_sentences:
@@ -381,7 +382,13 @@ def _sanitize_summary(text: str, has_failure: bool) -> str:
             continue
         if "완료" in s:
             continue
-        if has_failure and "성공" in s:
+        if failed and "성공" in s:
+            continue
+        if "image" in failed and ("포스터" in s or "이미지" in s):
+            continue
+        if "order" in failed and "발주" in s:
+            continue
+        if "content" in failed and "홍보" in s:
             continue
         kept.append(s)
     return "\n".join(kept).strip()
@@ -521,7 +528,9 @@ def node_reporter(state: OfficeState) -> OfficeState:
     upcoming_events = _get_upcoming_events(days=14)
     facts = _build_facts(results, upcoming_events)
     alerts = _build_alerts(results, mode)
-    has_failure = any(not res.get("success") for res in results.values())
+    failed_agents = {
+        name for name, res in results.items() if res.get("used_fallback") or not res.get("success")
+    }
 
     # 계획이 customer 하나뿐이면 별도 브리핑 생성 없이 답변 전문만 바로 전달
     tasks = (state.get("plan") or {}).get("tasks") or []
@@ -546,29 +555,41 @@ def node_reporter(state: OfficeState) -> OfficeState:
             "elapsed": elapsed,
         }
 
-    # 1) AI 요약 생성 (3줄 이내, '완료' 금지, 실패 시 '성공' 금지, 내부 판단 기준 노출 금지)
-    try:
-        prompt = f"""당신은 '{get_store_name()}' 사장님의 AI 비서실장입니다.
-아래 [사실 목록]에 실제로 포함된 에이전트 결과만 바탕으로 3줄 이내의 짧은 한국어 요약을 작성하세요.
+    # 1) AI 요약 생성: 실패·폴백된 에이전트는 요약용 사실 목록에서 아예 제외
+    summary_facts = {
+        k: v
+        for k, v in facts.items()
+        if k == "events" or (k in results and k not in failed_agents)
+    }
+    succeeded_agent_keys = [k for k in summary_facts if k != "events"]
+
+    if not succeeded_agent_keys:
+        # 모든 에이전트가 실패·폴백이면 상단 경고 카드만 보여주고 AI 요약은 생략
+        ai_summary = ""
+    else:
+        try:
+            prompt = f"""당신은 '{get_store_name()}' 사장님의 AI 비서실장입니다.
+아래 [사실 목록]에 포함된 정상 결과만 바탕으로 최대 2문장, 80자 이내로 핵심만 간결하게 요약하세요.
 
 [엄격한 작성 규칙]
-1. 반드시 3줄 이내로 핵심만 요약하세요. 발주표와 체크리스트는 별도로 표시되므로 여기에는 쓰지 마세요.
+1. 반드시 최대 2문장, 공백 포함 80자 이내로 아주 짧게 쓰세요. 발주표와 체크리스트는 별도 카드로 표시됩니다.
 2. '완료'라는 단어 자체를 절대 쓰지 마세요.
-3. 실패하거나 폴백으로 처리된 작업을 '성공', '작성되었다', '완료'라고 표현하지 마세요.
+3. 실패하거나 폴백된 작업은 위 경고 카드에 표시되므로 요약에서 절대 언급하지 마세요.
 4. 발주는 사장님이 직접 실행하므로 '발주 제안'이라고 표현하세요.
 5. 내부 판단 기준('20% 이상', '최고최저 차이' 등)을 문장에 노출하지 마세요. 요일별 차이는 금액으로만 말하세요.
-6. [사실 목록]에 없는 에이전트 작업, 매장 정책, 손님 특성, 요일 특성을 절대 지어내지 마세요.
-7. 사실 목록의 키 이름이나 밑줄(_) 표기는 문장에 그대로 쓰지 말고 자연스러운 한국어로 풀어 쓰세요.
+6. [사실 목록]에 없는 매장 정책, 손님 특성, 요일 특성을 절대 지어내지 마세요.
+7. 사실 목록의 키 이름이나 밑줄(_) 표기는 그대로 쓰지 말고 자연스러운 한국어로 풀어 쓰세요.
 
 [사장님 요청] {state['query']}
-[사실 목록] {json.dumps(facts, ensure_ascii=False)}"""
-        ai_summary = _sanitize_summary(ask_llm(prompt), has_failure=has_failure)
-    except Exception as e:  # noqa: BLE001
-        log(f"⚠️ Reporter: AI 요약 실패 → 단순 결과 목록으로 대체 ({type(e).__name__})")
-        ai_summary = "\n".join(
-            f"- {AGENT_LABELS.get(k, k)}: {'✅' if v['success'] else '❌'} {v['message']}"
-            for k, v in results.items()
-        )
+[사실 목록] {json.dumps(summary_facts, ensure_ascii=False)}"""
+            ai_summary = _sanitize_summary(ask_llm(prompt), failed_agents=failed_agents)
+        except Exception as e:  # noqa: BLE001
+            log(f"⚠️ Reporter: AI 요약 실패 → 단순 결과 목록으로 대체 ({type(e).__name__})")
+            ai_summary = "\n".join(
+                f"- {AGENT_LABELS.get(k, k)}: {v['message']}"
+                for k, v in results.items()
+                if k not in failed_agents
+            )
 
     order_table, order_meta = _build_order_parts(results, facts)
     checklist_items = _build_checklist_items(results, facts)

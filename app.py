@@ -1,55 +1,84 @@
 """
-사장님 AI 비서실 - Streamlit 웹 애플리케이션.
-Supervisor + LangGraph 멀티에이전트 브리핑, 손님 응대(RAG), 매출 이동평균선 차트(Altair),
-그리고 실시간 실패 시연 스위치를 모바일 친화적 화면으로 제공한다.
+사장님 AI 비서실 - 모바일 앱 스타일 Streamlit 웹 애플리케이션.
+하단 고정 네비게이션(🏠 홈 / 💬 손님 / 📈 매출 / ⚙️ 설정)과
+아이보리·네이비·골드 압축 카드 레이아웃으로 스마트폰에서도 한눈에 쓰기 좋게 구성한다.
 """
 
 from __future__ import annotations
 
 import hmac
+import html
 import os
-from datetime import date, timedelta
+import re
+from datetime import date
 from pathlib import Path
+from typing import Any, List, Optional
 
 import altair as alt
 import pandas as pd
 import streamlit as st
 
 from agents.core import LOG
-from agents.datasource import clear_cache, current_mode, get_daily, get_events, get_purchases
+from agents.datasource import (
+    clear_cache,
+    current_mode,
+    get_daily,
+    get_events,
+    get_liquor_orders,
+    get_purchases,
+)
 from agents.faults import FAULTS, any_fault_active
 from agents.registry import REGISTRY, run_agent
 from agents.store_profile import get_store_name
 from agents.supervisor import AGENT_LABELS, run_office_stream
+from ui_style import (
+    apply_style,
+    card,
+    chips,
+    render_alert_card,
+    render_kpi_grid,
+    render_section_card,
+)
 
 # ------------------------------------------------------------------
-# 0. 페이지 기본 설정 (모바일에서도 보기 좋은 centered 레이아웃)
+# 0. 페이지 설정 & 전역 스타일 적용
 # ------------------------------------------------------------------
-st.set_page_config(page_title="사장님 AI 비서실", page_icon="🍺", layout="centered")
+st.set_page_config(
+    page_title="사장님 AI 비서실",
+    page_icon="🍺",
+    layout="centered",
+    initial_sidebar_state="collapsed",
+)
+apply_style()
+
+# 현재 페이지 상태 (home | customer | sales | settings)
+if "page" not in st.session_state:
+    st.session_state["page"] = "home"
 
 
 # ------------------------------------------------------------------
-# 1. 비밀번호 게이트 (환경변수 APP_PASSWORD가 설정된 경우에만 활성화)
+# 1. 비밀번호 게이트 (환경변수 APP_PASSWORD가 있을 때만 표시)
 # ------------------------------------------------------------------
 def _check_password() -> None:
-    """APP_PASSWORD 환경변수가 있으면 로그인 화면을 띄우고 인증 통과 전에는 중단한다."""
+    """APP_PASSWORD 환경변수가 설정되어 있으면 비밀번호 인증을 요구한다."""
     expected = os.environ.get("APP_PASSWORD", "").strip()
-    if not expected:
-        return
-    if st.session_state.get("authenticated"):
+    if not expected or st.session_state.get("authenticated"):
         return
 
-    st.title("🍺 사장님 AI 비서실")
-    st.caption(get_store_name())
+    st.markdown(
+        f'<div class="app-header"><div><div class="app-title">🍺 사장님 AI 비서실</div>'
+        f'<div class="app-store">{html.escape(get_store_name())}</div></div></div>',
+        unsafe_allow_html=True,
+    )
     with st.form("login_form"):
-        pw = st.text_input("비밀번호를 입력하세요", type="password")
-        submitted = st.form_submit_button("입장하기", type="primary", use_container_width=True)
+        pw = st.text_input("비밀번호", type="password", placeholder="비밀번호를 입력하세요")
+        submitted = st.form_submit_button("입장하기", type="primary", width="stretch")
     if submitted:
         if hmac.compare_digest(pw, expected):
             st.session_state["authenticated"] = True
             st.rerun()
         else:
-            st.error("비밀번호가 올바르지 않습니다.")
+            render_alert_card("비밀번호가 올바르지 않습니다.", is_fail=True)
     st.stop()
 
 
@@ -57,191 +86,211 @@ _check_password()
 
 
 # ------------------------------------------------------------------
-# 2. 데이터 캐시 로더 (st.cache_data, 10분 TTL)
+# 2. 데이터 캐시 로더 (AI 호출 없이 데이터만, 10분 캐시)
 # ------------------------------------------------------------------
 @st.cache_data(ttl=600)
-def load_sales_bundle(db_fault: bool) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, str]:
-    """일별 매출, 매입, 이벤트 데이터와 실제 적용된 데이터 모드를 함께 캐시해 반환한다."""
-    _ = db_fault  # 실패 시연 스위치 상태를 캐시 키에 반영
+def load_dashboard_data(db_fault: bool) -> dict:
+    """KPI 카드와 매출 차트에 필요한 데이터를 한 번에 로드해 10분간 캐시한다."""
+    _ = db_fault
     daily = get_daily()
     purchases = get_purchases()
     events = get_events()
+    liquor = get_liquor_orders()
     mode = current_mode()
-    return daily, purchases, events, mode
+    return {
+        "daily": daily,
+        "purchases": purchases,
+        "events": events,
+        "liquor": liquor,
+        "mode": mode,
+    }
 
 
-# ------------------------------------------------------------------
-# 3. 사이드바: 설정 및 실패 시연 스위치
-# ------------------------------------------------------------------
-with st.sidebar:
-    st.subheader("⚙️ 설정")
-    st.markdown("**🧪 실패 시연**")
-    f_image = st.checkbox("이미지 모델 고장 (400 에러)", value=FAULTS["image"], key="fault_image")
-    f_sup = st.checkbox("비서실장 계획 고장 (규칙 폴백)", value=FAULTS["supervisor"], key="fault_supervisor")
-    f_weather = st.checkbox("날씨 API 고장 (평년 기온 대체)", value=FAULTS["weather"], key="fault_weather")
-    f_db = st.checkbox("매장 DB 고장 (데모 데이터 대체)", value=FAULTS["db"], key="fault_db")
+def _compute_kpi_summary(daily: pd.DataFrame, purchases: pd.DataFrame, liquor: pd.DataFrame) -> dict:
+    """AI 호출 없이 상단 숫자 카드 3장(1주 매출, 원가율 30일, 다음 발주)을 계산한다."""
+    out: dict = {
+        "week_sales_man": None,
+        "week_chg_pct": None,
+        "cost_30": None,
+        "cost_diff_pp": None,
+        "next_order_label": "",
+        "last_order_man": None,
+    }
 
-    # DB 스위치가 변경되면 메모리 캐시와 Streamlit 캐시를 즉시 비움
-    prev_db = st.session_state.get("prev_fault_db", FAULTS["db"])
-    FAULTS["image"] = f_image
-    FAULTS["supervisor"] = f_sup
-    FAULTS["weather"] = f_weather
-    FAULTS["db"] = f_db
-    if f_db != prev_db:
-        st.session_state["prev_fault_db"] = f_db
-        clear_cache()
-        st.cache_data.clear()
+    if not daily.empty:
+        df = daily.sort_values("date").reset_index(drop=True)
+        last7 = df.tail(6)
+        prev7 = df.iloc[-12:-6]
+        s_last = float(last7["sales"].sum())
+        s_prev = float(prev7["sales"].sum()) if len(prev7) > 0 else 0.0
+        out["week_sales_man"] = s_last / 10000.0
+        if s_prev > 0:
+            out["week_chg_pct"] = round((s_last / s_prev - 1.0) * 100.0, 1)
 
-# 현재 모드 및 기본 데이터 로드
-daily_df, purchases_df, events_df, active_mode = load_sales_bundle(FAULTS["db"])
+        max_dt = df["date"].max()
+        mat_cats = {"alcohol", "food_ingredients"}
 
-with st.sidebar:
-    st.divider()
-    st.write(f"**현재 데이터 모드:** `{active_mode}`")
-    st.markdown("**전문 에이전트 목록**")
-    for agent_key, spec in REGISTRY.items():
-        st.caption(f"- `{agent_key}`: {spec['desc']}")
+        def _cost_ratio(days_span: int) -> Optional[float]:
+            start_dt = max_dt - pd.Timedelta(days=int(days_span - 1))
+            sales_sum = df[(df["date"] >= start_dt) & (df["date"] <= max_dt)]["sales"].sum()
+            if sales_sum <= 0 or purchases.empty:
+                return None
+            mat_sum = purchases[
+                (purchases["date"] >= start_dt)
+                & (purchases["date"] <= max_dt)
+                & (purchases["category"].isin(mat_cats))
+            ]["amount"].sum()
+            return round(float(mat_sum) / float(sales_sum) * 100.0, 1)
 
+        c30 = _cost_ratio(30)
+        c60 = _cost_ratio(60)
+        out["cost_30"] = c30
+        if c30 is not None and c60 is not None:
+            out["cost_diff_pp"] = round(c30 - c60, 1)
 
-# ------------------------------------------------------------------
-# 4. 상단 헤더 & 모드 배지
-# ------------------------------------------------------------------
-st.title("🍺 사장님 AI 비서실")
-st.caption(get_store_name())
+    today = date.today()
+    days_to_thu = (3 - today.weekday()) % 7
+    out["next_order_label"] = "목 D-day" if days_to_thu == 0 else f"목 D-{days_to_thu}"
 
-if active_mode == "store":
-    st.success("🟢 매장 데이터")
-elif active_mode == "demo":
-    st.info("🟡 데모 데이터")
-else:
-    st.error("🔴 매장 DB 연결 실패 – 데모 데이터로 표시 중")
+    if not liquor.empty:
+        by_date = liquor.groupby("date")["amount"].sum().sort_index()
+        if not by_date.empty:
+            out["last_order_man"] = float(by_date.iloc[-1]) / 10000.0
 
-if any_fault_active():
-    st.warning("🧪 실패 시연 모드")
-
-
-# ------------------------------------------------------------------
-# 5. 탭 구성
-# ------------------------------------------------------------------
-tab1, tab2, tab3 = st.tabs(["🧑‍💼 비서실장", "💬 손님 응대", "📈 매출 차트"])
+    return out
 
 
-def _render_agent_detail(name: str, res: dict) -> None:
-    """각 전문 에이전트의 상세 결과를 접이식 영역에 렌더링한다."""
-    data = res.get("data") or {}
-    if name == "sales":
-        st.write(data.get("insight") or "")
-        stats = data.get("stats") or {}
-        c1, c2, c3 = st.columns(3)
-        recent_sales = stats.get("최근1주_매출")
-        chg = stats.get("전주대비_증감률(%)")
-        cost_r = stats.get("최근30일_원가율(%)")
-        c1.metric("최근 1주 매출", f"{recent_sales / 10000:.0f}만원" if recent_sales is not None else "-")
-        c2.metric("전주 대비", f"{chg:+.1f}%" if chg is not None else "-")
-        c3.metric("30일 원가율", f"{cost_r}%" if cost_r is not None else "-")
-
-    elif name == "order":
-        plan = data.get("plan") or {}
-        if plan.get("summary"):
-            st.write(plan["summary"])
-        items = plan.get("items") or []
-        if items:
-            df_items = pd.DataFrame(items).rename(
-                columns={
-                    "item": "품목",
-                    "qty": "수량",
-                    "unit": "단위",
-                    "unit_price": "단가",
-                    "cost": "금액",
-                    "reason": "이유",
-                }
-            )
-            display_cols = [c for c in ["품목", "수량", "단위", "단가", "금액", "이유"] if c in df_items.columns]
-            st.dataframe(df_items[display_cols], hide_index=True, use_container_width=True)
-
-        tc = data.get("total_cost")
-        avg = data.get("recent_weekly_avg")
-        avg_basis = data.get("avg_basis") or ""
-        if tc is not None:
-            st.write(f"**예상 총액:** {tc:,}원")
-        if avg is not None:
-            basis_txt = f" ({avg_basis})" if avg_basis else ""
-            st.write(f"**최근 8회 평균:** {avg:,}원{basis_txt}")
-
-        last_order = data.get("last_order")
-        if isinstance(last_order, dict) and last_order.get("items"):
-            lo_parts = [f"{it['name']} {it['quantity']}" for it in last_order["items"][:6]]
-            extra = f" 외 {len(last_order['items']) - 6}건" if len(last_order["items"]) > 6 else ""
-            st.caption(
-                f"지난 발주({last_order.get('date')}): {', '.join(lo_parts)}{extra} / "
-                f"합계 {int(last_order.get('total', 0)):,}원"
-            )
-
-        if data.get("cost_warning"):
-            st.warning(f"⚠️ 총액 주의: {data['cost_warning']}")
-        if data.get("missing_frequent_items"):
-            st.warning(f"⚠️ 자주 주문 품목 누락 확인 필요: {', '.join(data['missing_frequent_items'])}")
-
-    elif name == "content":
-        st.markdown("**인스타그램 게시글** (우측 상단 버튼으로 복사)")
-        st.code(data.get("instagram", ""), language=None)
-        if data.get("blog_title"):
-            st.markdown(f"**블로그 제목:** {data['blog_title']}")
-        if data.get("blog_intro"):
-            st.write(data["blog_intro"])
-        if data.get("shorts_script"):
-            st.markdown("**15초 쇼츠 대본**")
-            for idx, line in enumerate(data["shorts_script"], start=1):
-                st.write(f"{idx}. {line}")
-        for w in data.get("warnings") or []:
-            st.warning(f"⚠️ {w}")
-
-    elif name == "image":
-        url = data.get("url")
-        if url and (str(url).startswith("http") or Path(str(url)).is_file()):
-            st.image(str(url), use_container_width=True)
-            with st.expander("사용한 이미지 프롬프트"):
-                st.code(data.get("prompt", ""), language=None)
+def _format_shorts_lines(raw_script: Any) -> List[str]:
+    """쇼츠 대본 항목이 str/dict/빈 문자열 등 어떤 형태든 깔끔한 문장 리스트로 정규화한다."""
+    if not raw_script:
+        return []
+    items = raw_script.splitlines() if isinstance(raw_script, str) else list(raw_script)
+    cleaned: List[str] = []
+    for item in items:
+        if isinstance(item, dict):
+            vals = [str(v).strip() for v in item.values() if v is not None and str(v).strip()]
+            text = " – ".join(vals)
         else:
-            st.info("캔바·미리캔버스 등에서 이 설명으로 직접 만들 수 있어요")
-            st.code(data.get("prompt", ""), language=None)
+            text = str(item).strip() if item is not None else ""
+        text = re.sub(r"^\d+[\.\)]\s*", "", text).strip()
+        if text:
+            cleaned.append(text)
+    return cleaned
 
-    elif name == "customer":
-        st.write(data.get("answer", ""))
+
+def _render_header(store_name: str, active_mode: str, show_fault_badge: bool = True) -> None:
+    """공통 상단 제목, 매장 이름, 데이터 모드 배지를 렌더링한다."""
+    if active_mode == "store":
+        badge_html = '<span class="mode-badge">🟢 매장 데이터</span>'
+    elif active_mode == "demo":
+        badge_html = '<span class="mode-badge warn">🟡 데모 데이터</span>'
+    else:
+        badge_html = '<span class="mode-badge fail">🔴 DB 실패 · 데모</span>'
+
+    fault_badge = (
+        '<span class="mode-badge warn">🧪 실패 시연 모드</span>'
+        if (show_fault_badge and any_fault_active())
+        else ""
+    )
+
+    st.markdown(
+        f'<div class="app-header">'
+        f'<div><div class="app-title">🍺 사장님 AI 비서실</div>'
+        f'<div class="app-store">{html.escape(store_name)}</div></div>'
+        f'<div class="header-badges">{badge_html}{fault_badge}</div>'
+        f"</div>",
+        unsafe_allow_html=True,
+    )
+
+
+# 데이터 로드
+bundle = load_dashboard_data(FAULTS["db"])
+daily_df: pd.DataFrame = bundle["daily"]
+purchases_df: pd.DataFrame = bundle["purchases"]
+events_df: pd.DataFrame = bundle["events"]
+liquor_df: pd.DataFrame = bundle["liquor"]
+active_mode: str = bundle["mode"]
+store_name = get_store_name()
+page = st.session_state["page"]
 
 
 # ------------------------------------------------------------------
-# 탭 1: 비서실장
+# 페이지 1: 🏠 홈 (비서실장)
 # ------------------------------------------------------------------
-with tab1:
-    st.markdown("**빠른 요청**")
-    quick_queries = [
-        "내일 풍원식품 발주 준비",
-        "이번 주말 장사 준비",
-        "이번 주 홍보 포스터",
-        "매출 어때?",
+if page == "home":
+    _render_header(store_name, active_mode, show_fault_badge=True)
+
+    # 압축 KPI 3장 (모바일·데스크톱 모두 1줄 3열)
+    kpi = _compute_kpi_summary(daily_df, purchases_df, liquor_df)
+
+    if kpi["week_sales_man"] is not None:
+        v1 = f"{kpi['week_sales_man']:,.0f}만"
+        if kpi["week_chg_pct"] is not None:
+            arrow = "▲" if kpi["week_chg_pct"] >= 0 else "▼"
+            s1 = f"{arrow}{abs(kpi['week_chg_pct']):.1f}%"
+            s1_gold = kpi["week_chg_pct"] >= 0
+        else:
+            s1, s1_gold = "-", False
+    else:
+        v1, s1, s1_gold = "-", "-", False
+
+    if kpi["cost_30"] is not None:
+        v2 = f"{kpi['cost_30']:.1f}%"
+        if kpi["cost_diff_pp"] is not None:
+            arrow = "▲" if kpi["cost_diff_pp"] >= 0 else "▼"
+            s2 = f"{arrow}{abs(kpi['cost_diff_pp']):.1f}%p"
+            s2_gold = kpi["cost_diff_pp"] > 0
+        else:
+            s2, s2_gold = "30일 기준", False
+    else:
+        v2, s2, s2_gold = "-", "-", False
+
+    v3 = kpi["next_order_label"]
+    s3 = f"지난 {kpi['last_order_man']:,.1f}만" if kpi["last_order_man"] is not None else "내역 없음"
+
+    render_kpi_grid(
+        [
+            card("1주 매출", v1, sub=s1, sub_gold=s1_gold),
+            card("원가율 30일", v2, sub=s2, sub_gold=s2_gold),
+            card("다음 발주", v3, sub=s3),
+        ]
+    )
+
+    # 빠른 요청 2×2
+    quick_buttons = [
+        ("📦 발주 준비", "내일 풍원식품 발주 준비해줘"),
+        ("🎉 주말 준비", "이번 주말 장사 준비 좀 해줘"),
+        ("🖼️ 포스터", "이번 주 홍보 포스터 만들어줘"),
+        ("📈 매출 점검", "매출 어때?"),
     ]
     selected_query = None
-    row1 = st.columns(2)
-    row2 = st.columns(2)
-    for col, q_text in zip([row1[0], row1[1], row2[0], row2[1]], quick_queries):
-        if col.button(q_text, use_container_width=True):
-            selected_query = q_text
+    r1 = st.columns(2)
+    r2 = st.columns(2)
+    for col, (btn_label, query_text) in zip([r1[0], r1[1], r2[0], r2[1]], quick_buttons):
+        if col.button(btn_label, width="stretch"):
+            selected_query = query_text
 
-    user_input = st.text_input("직접 입력", placeholder="예: 이번 주말 매출 분석하고 발주 제안해줘")
-    if st.button("실행", type="primary", use_container_width=True) and user_input.strip():
-        selected_query = user_input.strip()
+    with st.expander("✏️ 직접 요청하기"):
+        direct_q = st.text_input(
+            "요청 내용",
+            placeholder="예: 이번 주말 매출 분석하고 발주 제안해줘",
+            label_visibility="collapsed",
+        )
+        if st.button("실행", type="primary", width="stretch") and direct_q.strip():
+            selected_query = direct_q.strip()
 
     if selected_query:
         final_state = None
         had_fallback = False
-        with st.status(f"비서실장이 '{selected_query}' 작업을 진행 중입니다...", expanded=True) as status:
+        with st.status("비서실장이 처리 중...", expanded=True) as status:
             for event in run_office_stream(selected_query):
                 kind = event[0]
                 if kind == "supervisor":
                     plan, new_logs = event[1], event[2]
-                    agents_chain = " → ".join(t["agent"] for t in plan.get("tasks", []))
-                    st.write(f"📋 계획: {agents_chain}")
+                    agents_chain = " → ".join(
+                        AGENT_LABELS.get(t["agent"], t["agent"]) for t in plan.get("tasks", [])
+                    )
+                    st.write(f"📋 {agents_chain}")
                     for line in new_logs:
                         if "⚠️" in line or "🔁" in line:
                             had_fallback = True
@@ -251,11 +300,12 @@ with tab1:
                     label = AGENT_LABELS.get(agent_name, agent_name)
                     if res_dict.get("used_fallback") or not res_dict.get("success"):
                         had_fallback = True
-                        st.write(f"▶️ **{label}** 재시도 ⚠️ → 폴백 🔁 ({res_dict.get('message', '')})")
+                        st.write(f"🔁 {label} 대체 처리")
                     else:
-                        st.write(f"▶️ **{label}** 완료 ✅")
+                        st.write(f"✅ {label}")
                     for line in new_logs:
-                        st.caption(line)
+                        if "⚠️" in line or "🔁" in line:
+                            st.caption(line)
                 elif kind == "reporter":
                     final_state, new_logs = event[1], event[2]
                     for line in new_logs:
@@ -263,164 +313,247 @@ with tab1:
                             had_fallback = True
                             st.caption(line)
                     elapsed = final_state.get("elapsed", 0)
+                    keep_open = had_fallback or any_fault_active()
                     done_label = f"⚠️ 일부 대체 처리 ({elapsed}초)" if had_fallback else f"✅ 완료 ({elapsed}초)"
-                    status.update(label=done_label, state="complete", expanded=True)
+                    status.update(label=done_label, state="complete", expanded=keep_open)
 
         if final_state:
             st.session_state["last_office_state"] = final_state
             st.session_state["last_office_log"] = list(LOG)
 
-    # 최근 실행 결과 렌더링 (briefing_parts 기반)
+    # 비서실장 결과 렌더링 (통일된 카드 스타일)
     state = st.session_state.get("last_office_state")
     if state:
-        plan = state.get("plan") or {}
-        if plan.get("reasoning"):
-            st.info(f"**계획 근거:** {plan['reasoning']}")
-
-        st.subheader("📝 오늘의 브리핑")
         parts = state.get("briefing_parts") or {}
+        results = state.get("results") or {}
 
-        # 1) 경고 / 확인 필요 최상단 고정
+        # ① 경고 카드
         for alert in parts.get("alerts") or []:
-            st.warning(alert)
+            is_fail = "실패" in alert or "🔴" in alert
+            render_alert_card(alert, is_fail=is_fail)
 
-        # 2) AI 요약 본문
-        if parts.get("summary"):
-            st.markdown(parts["summary"])
+        # ② 요약 카드
+        summary_text = (parts.get("summary") or "").strip()
+        if summary_text:
+            summary_html = "<br>".join(html.escape(ln) for ln in summary_text.splitlines() if ln.strip())
+            render_section_card("요약", f'<div style="line-height:1.6;">{summary_html}</div>', tone="gold")
 
-        # 3) 발주 제안 섹션
+        # ③ 📦 발주 카드
         order_table = parts.get("order_table")
         order_meta = parts.get("order_meta")
         if order_table is not None and order_meta is not None:
-            st.markdown("#### 📦 발주 제안")
-            if order_table:
-                df_ord = pd.DataFrame(order_table)
-                if "금액" in df_ord.columns:
-                    df_ord["금액"] = df_ord["금액"].map(lambda v: f"{int(v):,}원" if pd.notna(v) else "-")
-                st.dataframe(df_ord[["품목", "수량", "단위", "금액"]], hide_index=True, use_container_width=True)
-
             tc = order_meta.get("total_cost")
             avg = order_meta.get("recent_weekly_avg")
-            avg_basis = order_meta.get("avg_basis") or ""
-            if tc is not None:
-                delta_str = None
-                if avg is not None:
-                    diff = tc - avg
-                    delta_str = f"{diff:+,}원 (최근 8회 평균 {avg:,}원 대비)"
-                st.metric("예상 총액", f"{tc:,}원", delta=delta_str)
-                if avg_basis:
-                    st.caption(f"비교 기준: {avg_basis}")
+            sub_diff = ""
+            if tc is not None and avg and avg > 0:
+                pct = round((tc / avg - 1.0) * 100)
+                if pct >= 0:
+                    sub_diff = f'<div class="ao-card-sub gold-text">평소보다 ▲ {pct}% (최근 8회 평균 {avg:,}원)</div>'
+                else:
+                    sub_diff = f'<div class="ao-card-sub">평소보다 ▼ {abs(pct)}% (최근 8회 평균 {avg:,}원)</div>'
 
+            li_html = "".join(
+                f'<li><span>{html.escape(str(r["품목"]))} {html.escape(str(r["단위"]))}</span>'
+                f'<span class="order-qty">×{html.escape(str(r["수량"]))}</span></li>'
+                for r in order_table
+            )
             last_order = order_meta.get("last_order")
+            lo_html = ""
             if isinstance(last_order, dict) and last_order.get("items"):
-                lo_parts = [f"{it['name']} {it['quantity']}" for it in last_order["items"][:6]]
-                extra = f" 외 {len(last_order['items']) - 6}건" if len(last_order["items"]) > 6 else ""
-                st.caption(
-                    f"지난 발주({last_order.get('date')}): {', '.join(lo_parts)}{extra} · "
-                    f"합계 {int(last_order.get('total', 0)):,}원"
+                lo_html = (
+                    f'<div class="ao-card-sub">지난 발주 ({html.escape(str(last_order.get("date")))}) '
+                    f'{int(last_order.get("total", 0)) / 10000:,.1f}만원</div>'
                 )
 
+            tc_display = f"{tc:,}원" if tc is not None else "-"
+            body = (
+                f'<div class="ao-card-value">{tc_display}</div>'
+                f"{sub_diff}"
+                f'<ul class="order-list">{li_html}</ul>'
+                f"{lo_html}"
+            )
+            render_section_card("📦 발주 제안", body)
+
             if order_meta.get("cost_warning"):
-                st.warning(f"⚠️ 총액 주의: {order_meta['cost_warning']}")
+                render_alert_card(f"⚠️ 총액 주의: {order_meta['cost_warning']}", is_fail=False)
 
-        # 4) 다가오는 매장 사정
-        events_list = parts.get("events") or []
-        if events_list:
-            st.markdown("#### 📅 다가오는 매장 사정")
-            for ev in events_list[:5]:
-                st.write(f"- {ev['start_date']} ~ {ev['end_date']}: **{ev['title']}** (영향: {ev['impact']})")
+        # ④ 🖼️ 포스터 카드
+        if "image" in results:
+            img_data = results["image"].get("data") or {}
+            img_url = img_data.get("url")
+            if img_url and (str(img_url).startswith("http") or Path(str(img_url)).is_file()):
+                with st.container(key="poster_card"):
+                    st.markdown('<div class="ao-card-title">🖼️ 포스터</div>', unsafe_allow_html=True)
+                    st.image(str(img_url), width="stretch")
+            else:
+                render_alert_card("캔바·미리캔버스 등에서 아래 설명으로 직접 만들 수 있어요", is_fail=False)
+                st.code(img_data.get("prompt", ""), language=None)
 
-        # 5) 할 일 체크리스트 (한 줄에 하나씩 체크박스)
+        # ⑤ 📣 인스타 글 카드
+        if "content" in results:
+            cdata = results["content"].get("data") or {}
+            if cdata.get("instagram"):
+                with st.container(key="insta_card"):
+                    st.markdown('<div class="ao-card-title">📣 인스타 글</div>', unsafe_allow_html=True)
+                    st.code(cdata["instagram"], language=None)
+            for w in cdata.get("warnings") or []:
+                render_alert_card(f"⚠️ {w}", is_fail=False)
+
+        # ⑥ ✅ 할 일 카드 (다른 결과 카드와 동일한 모양)
         checklist = parts.get("checklist") or []
         if checklist:
-            st.markdown("#### ✅ 할 일")
-            for idx, item_text in enumerate(checklist):
-                st.checkbox(item_text, key=f"briefing_chk_{idx}_{hash(item_text)}")
+            with st.container(key="todo_card"):
+                st.markdown('<div class="ao-card-title">✅ 할 일</div>', unsafe_allow_html=True)
+                for idx, item_text in enumerate(checklist):
+                    st.checkbox(item_text, key=f"todo_{idx}_{abs(hash(item_text))}")
 
-        st.subheader("📂 에이전트별 상세 결과")
-        for agent_name, res in (state.get("results") or {}).items():
-            if res.get("used_fallback"):
-                badge = "🔁 폴백"
-            elif res.get("success"):
-                badge = "✅"
-            else:
-                badge = "❌"
-            label = AGENT_LABELS.get(agent_name, agent_name)
-            with st.expander(f"{badge} {label} ({agent_name}) — {res.get('message', '')}"):
-                _render_agent_detail(agent_name, res)
+        # ⑦ 🔍 자세히 보기
+        with st.expander("🔍 자세히 보기"):
+            plan = state.get("plan") or {}
+            if plan.get("reasoning"):
+                st.markdown(f"**계획 근거:** {plan['reasoning']}")
 
-        logs = st.session_state.get("last_office_log") or []
-        with st.expander(f"🔍 실행 로그 (소요 시간: {state.get('elapsed', 0)}초)"):
+            status_chips = []
+            for aname, ares in results.items():
+                lbl = AGENT_LABELS.get(aname, aname)
+                icon = "🔁" if ares.get("used_fallback") else ("✅" if ares.get("success") else "❌")
+                status_chips.append(f"{icon} {lbl}")
+            chips(status_chips)
+
+            if "order" in results and results["order"].get("data"):
+                odata = results["order"]["data"]
+                oitems = (odata.get("plan") or {}).get("items") or []
+                if oitems:
+                    st.markdown("**발주 상세 근거**")
+                    df_o = pd.DataFrame(oitems).rename(
+                        columns={
+                            "item": "품목",
+                            "qty": "수량",
+                            "unit": "단위",
+                            "unit_price": "단가",
+                            "cost": "금액",
+                            "reason": "이유",
+                        }
+                    )
+                    cols = [c for c in ["품목", "수량", "단위", "단가", "금액", "이유"] if c in df_o.columns]
+                    st.dataframe(df_o[cols], hide_index=True, width="stretch")
+                if odata.get("missing_frequent_items"):
+                    st.caption(f"자주 주문 품목 누락 확인: {', '.join(odata['missing_frequent_items'])}")
+
+            if "sales" in results and results["sales"].get("data"):
+                insight = results["sales"]["data"].get("insight")
+                if insight:
+                    st.markdown("**매출 분석**")
+                    st.write(insight)
+
+            if "content" in results and results["content"].get("data"):
+                cdata = results["content"]["data"]
+                if cdata.get("blog_title"):
+                    st.markdown(f"**블로그 제목:** {cdata['blog_title']}")
+                if cdata.get("blog_intro"):
+                    st.write(cdata["blog_intro"])
+                shorts_lines = _format_shorts_lines(cdata.get("shorts_script"))
+                if shorts_lines:
+                    st.markdown("**15초 쇼츠 대본**")
+                    for idx, line in enumerate(shorts_lines, start=1):
+                        st.write(f"{idx}. {line}")
+
+            if "image" in results and results["image"].get("success"):
+                img_prompt = (results["image"].get("data") or {}).get("prompt")
+                if img_prompt:
+                    st.markdown("**사용한 이미지 프롬프트**")
+                    st.code(img_prompt, language=None)
+
+            ev_list = parts.get("events") or []
+            if ev_list:
+                st.markdown("**다가오는 매장 사정**")
+                for ev in ev_list[:5]:
+                    st.write(f"- {ev['start_date']} ~ {ev['end_date']}: {ev['title']} (영향: {ev['impact']})")
+
+            logs = st.session_state.get("last_office_log") or []
+            st.markdown(f"**실행 로그** (소요 시간: {state.get('elapsed', 0)}초)")
             st.code("\n".join(logs) if logs else "로그 없음", language=None)
 
 
 # ------------------------------------------------------------------
-# 탭 2: 손님 응대
+# 페이지 2: 💬 손님 응대
 # ------------------------------------------------------------------
-with tab2:
-    st.markdown("**자주 묻는 예시 질문**")
+elif page == "customer":
+    _render_header(store_name, active_mode, show_fault_badge=True)
+
     example_qs = [
         "월요일에도 영업해요?",
         "IPA 있어요?",
         "단체 20명 예약 돼요?",
     ]
     picked_q = None
-    q_cols = st.columns(3)
-    for col, eq in zip(q_cols, example_qs):
-        if col.button(eq, use_container_width=True):
-            picked_q = eq
+    c_row1 = st.columns(2)
+    if c_row1[0].button(example_qs[0], width="stretch"):
+        picked_q = example_qs[0]
+    if c_row1[1].button(example_qs[1], width="stretch"):
+        picked_q = example_qs[1]
+    if st.button(example_qs[2], width="stretch"):
+        picked_q = example_qs[2]
 
-    custom_q = st.text_input("손님 질문 입력", placeholder="예: 주차 가능해요? / Do you have draft beer?")
-    if st.button("답변 생성", type="primary", use_container_width=True) and custom_q.strip():
+    custom_q = st.text_input("손님 질문", placeholder="예: 주차 가능해요? / Do you have draft beer?")
+    if st.button("답변 만들기", type="primary", width="stretch") and custom_q.strip():
         picked_q = custom_q.strip()
 
     if picked_q:
-        with st.spinner("매장 정보를 확인하고 답변을 작성 중입니다..."):
+        with st.spinner("답변을 준비 중입니다..."):
             res = run_agent("customer", {"task": picked_q, "question": picked_q})
         st.session_state["last_customer_q"] = picked_q
         st.session_state["last_customer_res"] = res.model_dump()
 
     last_res = st.session_state.get("last_customer_res")
     if last_res:
-        st.caption(f"질문: {st.session_state.get('last_customer_q', '')}")
         answer_text = (last_res.get("data") or {}).get("answer", "")
-        st.markdown(f"### 💬 추천 답변\n\n{answer_text}")
+        q_asked = st.session_state.get("last_customer_q", "")
+        ans_html = "<br>".join(html.escape(ln) for ln in answer_text.splitlines())
+        render_section_card(
+            f"💬 추천 답변 ({q_asked})",
+            f'<div style="font-size:16px;line-height:1.65;color:#1B2A41;">{ans_html}</div>',
+            tone="gold",
+        )
+        st.caption("문자·카톡 복사")
+        st.code(answer_text, language=None)
         if last_res.get("used_fallback"):
-            st.warning(f"🔁 폴백으로 답변했습니다: {last_res.get('message', '')}")
+            render_alert_card(f"🔁 폴백 답변: {last_res.get('message', '')}", is_fail=False)
 
 
 # ------------------------------------------------------------------
-# 탭 3: 매출 차트
+# 페이지 3: 📈 매출 차트
 # ------------------------------------------------------------------
-with tab3:
+elif page == "sales":
+    _render_header(store_name, active_mode, show_fault_badge=True)
+
     if daily_df.empty:
         st.info("표시할 매출 데이터가 없습니다.")
     else:
         period = st.radio(
-            "조회 기간",
+            "기간",
             ["3개월", "6개월", "1년", "전체"],
             index=1,
             horizontal=True,
+            label_visibility="collapsed",
         )
 
-        # 전체 기간에서 이동평균선을 먼저 계산한 뒤 조회 기간으로 자름
         chart_df = daily_df.sort_values("date").copy()
         chart_df["일 매출"] = chart_df["sales"] / 10000.0
         for n in (5, 20, 60, 120):
-            chart_df[f"{n}일 이평선"] = chart_df["일 매출"].rolling(n).mean()
+            chart_df[f"{n}일선"] = chart_df["일 매출"].rolling(n).mean()
 
         max_dt = chart_df["date"].max()
         days_map = {"3개월": 90, "6개월": 180, "1년": 365, "전체": None}
         span_days = days_map[period]
         if span_days is not None:
-            min_dt = max_dt - pd.Timedelta(days=span_days)
+            min_dt = max_dt - pd.Timedelta(days=int(span_days))
             view_df = chart_df[chart_df["date"] >= min_dt].copy()
         else:
             min_dt = chart_df["date"].min()
             view_df = chart_df.copy()
 
-        # 일 매출 + 4개 이동평균선 (long format)
-        series_cols = ["일 매출", "5일 이평선", "20일 이평선", "60일 이평선", "120일 이평선"]
+        series_cols = ["일 매출", "5일선", "20일선", "60일선", "120일선"]
         melted = view_df.melt(
             id_vars=["date"],
             value_vars=series_cols,
@@ -430,11 +563,11 @@ with tab3:
 
         color_scale = alt.Scale(
             domain=series_cols,
-            range=["#cfd8dc", "#ef5350", "#42a5f5", "#66bb6a", "#ab47bc"],
+            range=["#D9D2C5", "#B8892F", "#1B2A41", "#3A7D7C", "#A89F91"],
         )
         stroke_scale = alt.Scale(
             domain=series_cols,
-            range=[1.2, 1.8, 2.0, 2.2, 2.4],
+            range=[1.2, 1.8, 2.1, 2.0, 1.9],
         )
 
         line_chart = (
@@ -451,23 +584,20 @@ with tab3:
                     alt.Tooltip("매출(만원):Q", title="매출(만원)", format=",.1f"),
                 ],
             )
-            .properties(height=360)
+            .properties(height=260)
         )
 
-        # 이벤트 기간 회색 음영 레이어
         layers = []
         if not events_df.empty:
             ev_rows = []
             for _, row in events_df.iterrows():
                 sd = pd.Timestamp(row["start_date"])
-                ed = pd.Timestamp(row["end_date"])
-                # 종료일 포함 시각화를 위해 하루 여유 추가
-                ed_vis = ed + pd.Timedelta(days=1)
-                if ed_vis >= min_dt and sd <= max_dt:
+                ed = pd.Timestamp(row["end_date"]) + pd.Timedelta(days=1)
+                if ed >= min_dt and sd <= max_dt:
                     ev_rows.append(
                         {
                             "start": max(sd, min_dt),
-                            "end": min(ed_vis, max_dt + pd.Timedelta(days=1)),
+                            "end": min(ed, max_dt + pd.Timedelta(days=1)),
                             "title": str(row["title"]),
                         }
                     )
@@ -475,12 +605,12 @@ with tab3:
                 ev_shade_df = pd.DataFrame(ev_rows)
                 shade_layer = (
                     alt.Chart(ev_shade_df)
-                    .mark_rect(color="#9e9e9e", opacity=0.22)
+                    .mark_rect(color="#1B2A41", opacity=0.06)
                     .encode(
                         x="start:T",
                         x2="end:T",
                         tooltip=[
-                            alt.Tooltip("title:N", title="매장 이벤트"),
+                            alt.Tooltip("title:N", title="매장 사정"),
                             alt.Tooltip("start:T", title="시작", format="%Y-%m-%d"),
                             alt.Tooltip("end:T", title="종료", format="%Y-%m-%d"),
                         ],
@@ -489,38 +619,91 @@ with tab3:
                 layers.append(shade_layer)
 
         layers.append(line_chart)
-        st.altair_chart(alt.layer(*layers).interactive(), use_container_width=True)
+        st.altair_chart(alt.layer(*layers).interactive(), width="stretch")
 
-        # 최근 30일 원가율 (달력 기준, 재료비 ÷ 순매출)
-        start_30 = max_dt - pd.Timedelta(days=29)
-        sales_30 = chart_df[(chart_df["date"] >= start_30) & (chart_df["date"] <= max_dt)]["sales"].sum()
-        if not purchases_df.empty and sales_30 > 0:
-            mat_30 = purchases_df[
-                (purchases_df["date"] >= start_30)
-                & (purchases_df["date"] <= max_dt)
-                & (purchases_df["category"].isin({"alcohol", "food_ingredients"}))
-            ]["amount"].sum()
-            cost_ratio_30 = round(float(mat_30) / float(sales_30) * 100, 1)
-        else:
-            cost_ratio_30 = None
+        with st.expander("자세히 보기 (월별 순매출)"):
+            monthly = (
+                view_df.assign(월=view_df["date"].dt.to_period("M").astype(str))
+                .groupby("월", as_index=False)["sales"]
+                .sum()
+                .sort_values("월", ascending=False)
+            )
+            monthly["순매출(원)"] = monthly["sales"].map(lambda v: f"{int(round(v)):,}")
+            monthly["순매출(만원)"] = (monthly["sales"] / 10000).round(1)
+            st.dataframe(
+                monthly[["월", "순매출(원)", "순매출(만원)"]],
+                hide_index=True,
+                width="stretch",
+            )
 
-        st.metric(
-            "최근 30일 원가율 (재료비 ÷ 순매출)",
-            f"{cost_ratio_30}%" if cost_ratio_30 is not None else "산출 불가",
-        )
 
-        # 월별 순매출 표
-        st.markdown("**월별 순매출 합계**")
-        monthly = (
-            view_df.assign(월=view_df["date"].dt.to_period("M").astype(str))
-            .groupby("월", as_index=False)["sales"]
-            .sum()
-            .sort_values("월", ascending=False)
-        )
-        monthly["순매출(원)"] = monthly["sales"].map(lambda v: f"{int(round(v)):,}")
-        monthly["순매출(만원)"] = (monthly["sales"] / 10000).round(1)
-        st.dataframe(
-            monthly[["월", "순매출(원)", "순매출(만원)"]],
-            hide_index=True,
-            use_container_width=True,
-        )
+# ------------------------------------------------------------------
+# 페이지 4: ⚙️ 설정 (사이드바 대체)
+# ------------------------------------------------------------------
+elif page == "settings":
+    _render_header(store_name, active_mode, show_fault_badge=False)
+
+    mode_desc = {
+        "store": "매장닥터 Supabase DB (읽기 전용 view 연결)",
+        "demo": "데모 시뮬레이션 데이터",
+        "demo(대체)": "매장 DB 연결 실패로 데모 데이터 자동 대체 중",
+    }.get(active_mode, active_mode)
+    render_section_card(
+        "현재 데이터 모드",
+        f'<div style="font-size:17px;font-weight:700;">{html.escape(active_mode)}</div>'
+        f'<div class="ao-card-sub">{html.escape(mode_desc)}</div>',
+    )
+
+    with st.container(key="settings_faults"):
+        st.markdown('<div class="ao-card-title">🧪 실패 시연 스위치</div>', unsafe_allow_html=True)
+        f_image = st.checkbox("이미지 모델 고장 (400 에러 → 폴백)", value=FAULTS["image"], key="fault_image")
+        f_sup = st.checkbox("비서실장 계획 고장 (규칙 기반 폴백)", value=FAULTS["supervisor"], key="fault_supervisor")
+        f_weather = st.checkbox("날씨 API 고장 (평년 기온 대체)", value=FAULTS["weather"], key="fault_weather")
+        f_db = st.checkbox("매장 DB 고장 (데모 데이터 대체)", value=FAULTS["db"], key="fault_db")
+
+        prev_db = st.session_state.get("prev_fault_db", FAULTS["db"])
+        FAULTS["image"] = f_image
+        FAULTS["supervisor"] = f_sup
+        FAULTS["weather"] = f_weather
+        FAULTS["db"] = f_db
+        if f_db != prev_db:
+            st.session_state["prev_fault_db"] = f_db
+            clear_cache()
+            st.cache_data.clear()
+            st.rerun()
+
+    agent_lines = "".join(
+        f'<li><span><strong>{html.escape(AGENT_LABELS.get(k, k))}</strong> '
+        f'<span style="color:#6B7280;font-size:12px;">({html.escape(k)})</span></span>'
+        f'<span style="color:#6B7280;font-size:13px;">{html.escape(v["desc"])}</span></li>'
+        for k, v in REGISTRY.items()
+    )
+    render_section_card("전문 에이전트 목록", f'<ul class="order-list">{agent_lines}</ul>')
+
+    render_section_card(
+        "버전 및 데이터 기준",
+        '<div style="font-size:13px;line-height:1.65;color:#6B7280;">'
+        "• 사장님 AI 비서실 v1.0 (Supervisor + LangGraph 멀티에이전트)<br>"
+        "• 순매출 기준: 부가세 제외 일별 매출 / 원가율: 달력 기준 최근 30일 재료비 ÷ 순매출<br>"
+        "• 주류 발주 평균: 풍원식품 영수증 품목 최근 8회 평균 (부가세 포함, 보증금 제외)"
+        "</div>",
+    )
+
+
+# ------------------------------------------------------------------
+# 하단 고정 네비게이션 바 (🏠 홈 / 💬 손님 / 📈 매출 / ⚙️ 설정)
+# ------------------------------------------------------------------
+with st.container(key="bottom_nav"):
+    nav_cols = st.columns(4)
+    nav_items = [
+        ("home", "🏠\n홈"),
+        ("customer", "💬\n손님"),
+        ("sales", "📈\n매출"),
+        ("settings", "⚙️\n설정"),
+    ]
+    for col, (target_page, label) in zip(nav_cols, nav_items):
+        btn_type = "primary" if page == target_page else "secondary"
+        if col.button(label, key=f"nav_{target_page}", type=btn_type, width="stretch"):
+            if page != target_page:
+                st.session_state["page"] = target_page
+                st.rerun()
