@@ -12,7 +12,7 @@ from typing import List
 from pydantic import BaseModel, Field
 
 from .core import AgentResult, ask_llm
-from .data import MENU_FAQ
+from .store_profile import get_store_info
 
 
 class PromoContent(BaseModel):
@@ -36,13 +36,14 @@ def content_agent(req: dict) -> AgentResult:
 
     parser = PydanticOutputParser(pydantic_object=PromoContent)
     context = req.get("context", {})
+    store_info = get_store_info()
     prompt = f"""당신은 동네 수제맥주 펍의 SNS 마케터입니다.
 매장 정보와 앞선 분석 결과를 참고해 홍보 콘텐츠를 만드세요. 과장 광고는 피하고 실제 메뉴·가격만 쓰세요.
 [image_prompt 작성 규칙]
 - image_prompt는 음식·맥주·분위기만 영어로 묘사한다.
 - 사람, 군인, 군대, 할인, 간판, 글자에 관한 내용은 넣지 않는다. (할인 문구는 이미지가 아니라 홍보글에 쓴다)
 [요청] {req.get('task', '')}
-[매장 정보] {MENU_FAQ}
+[매장 정보] {store_info}
 [앞선 에이전트 결과 요약] {json.dumps(context, ensure_ascii=False)[:1500]}
 {parser.get_format_instructions()}"""
     content = parser.parse(ask_llm(prompt))

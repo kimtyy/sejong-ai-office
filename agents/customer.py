@@ -1,28 +1,38 @@
 """
 손님 응대 에이전트(RAG) 모듈.
-매장 안내 텍스트(MENU_FAQ)를 FAISS 벡터스토어로 색인해 유사도 검색 기반 답변을 생성하며,
-API 실패 시 단순 키워드 매칭 폴백으로 응대한다.
+현재 모드(store/demo)의 매장 안내 텍스트를 FAISS 벡터스토어로 모드별 캐시 색인해
+유사도 검색 기반 답변을 생성하며, 실패 시 키워드 매칭 또는 기본 안내 폴백으로 응대한다.
 """
 
 from __future__ import annotations
 
-from .core import STORE_NAME, AgentResult, ask_llm, has_api_key
-from .data import MENU_FAQ
+from typing import Any, Dict
 
-# FAISS 벡터스토어 캐시 (최초 요청 시 1회만 생성)
-_vectorstore = None
+from .core import STORE_NAME, AgentResult, ask_llm, has_api_key
+from .datasource import current_mode
+from .store_profile import get_store_info
+
+# 모드별 FAISS 벡터스토어 캐시 (store / demo 각각 별도 관리)
+_vectorstores: Dict[str, Any] = {}
+
+
+def clear_vectorstore_cache() -> None:
+    """모드별 FAISS 벡터스토어 캐시를 비운다."""
+    _vectorstores.clear()
 
 
 def get_vectorstore():
-    """MENU_FAQ 항목을 임베딩하여 FAISS 벡터스토어를 지연 초기화한다."""
-    global _vectorstore
-    if _vectorstore is None:
+    """현재 모드의 매장 정보 항목을 임베딩하여 FAISS 벡터스토어를 모드별로 캐시한다."""
+    mode = current_mode()
+    # store 모드에서 파일이 없으면 캐시 사용 전에 예외를 발생시켜 가짜 정보 노출을 방지
+    info_text = get_store_info()
+    if mode not in _vectorstores:
         from langchain_community.vectorstores import FAISS
         from langchain_openai import OpenAIEmbeddings
 
-        chunks = [c.strip() for c in MENU_FAQ.strip().split("\n") if c.strip().startswith("-")]
-        _vectorstore = FAISS.from_texts(chunks, OpenAIEmbeddings(model="text-embedding-3-small"))
-    return _vectorstore
+        chunks = [c.strip() for c in info_text.strip().split("\n") if c.strip().startswith("-")]
+        _vectorstores[mode] = FAISS.from_texts(chunks, OpenAIEmbeddings(model="text-embedding-3-small"))
+    return _vectorstores[mode]
 
 
 def customer_agent(req: dict) -> AgentResult:
@@ -49,9 +59,22 @@ def customer_agent(req: dict) -> AgentResult:
 
 
 def customer_fallback(req: dict, err: str) -> AgentResult:
-    """RAG/LLM 실패 시 질문 키워드가 포함된 매장 정보 줄을 직접 찾아 답변한다."""
+    """RAG/LLM 실패 시 질문 키워드가 포함된 매장 정보 줄을 찾아 답변한다.
+    실제 매장 정보 파일 자체가 없는 경우에는 가짜 정보를 쓰지 않고 확인 안내만 반환한다.
+    """
     q = req.get("question") or req.get("task", "")
-    lines = [l.strip("- ").strip() for l in MENU_FAQ.split("\n") if l.strip().startswith("-")]
+    try:
+        info_text = get_store_info()
+    except FileNotFoundError:
+        return AgentResult(
+            agent="customer",
+            success=True,
+            data={"question": q, "answer": "사장님께 확인 후 안내드리겠습니다.", "sources": ""},
+            message="실제 매장 정보 파일 없음 → 기본 안내 (폴백)",
+            error=err,
+        )
+
+    lines = [l.strip("- ").strip() for l in info_text.split("\n") if l.strip().startswith("-")]
     hits = [l for l in lines if any(w in l for w in q.replace("?", " ").split() if len(w) >= 2)]
     answer = "\n".join(hits[:3]) if hits else "사장님께 확인 후 안내드리겠습니다."
     return AgentResult(

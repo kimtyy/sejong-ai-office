@@ -12,9 +12,10 @@ from typing import List
 
 from pydantic import BaseModel, Field
 
-from . import data as store_data
 from .core import LAT, LON, AgentResult, ask_llm, log
+from .datasource import get_top_menus
 from .sales import sales_stats
+from .store_profile import get_order_catalog
 
 
 class OrderItem(BaseModel):
@@ -89,17 +90,20 @@ def order_agent(req: dict) -> AgentResult:
         log(f"⚠️ order: 날씨 API 실패 → 평년 기온으로 대체 ({type(e).__name__})")
         weather, weather_source = seasonal_weather_guess(), "평년 기온(날씨 API 실패로 대체)"
 
-    stats = sales_stats(store_data.DATA)
-    catalog = store_data.ORDER_CATALOG
+    stats = sales_stats()
+    catalog = get_order_catalog()
+    top_menus_df = get_top_menus(days=28, n=15)
+    top_menus = top_menus_df.to_dict(orient="records")
     from langchain_core.output_parsers import PydanticOutputParser
 
     parser = PydanticOutputParser(pydantic_object=OrderPlan)
     prompt = f"""당신은 수제맥주 펍의 발주 담당 비서입니다.
-날씨 예보와 매출 통계를 보고 이번 영업일들을 위한 발주를 5~6개 품목으로 제안하세요.
+날씨 예보와 매출 통계, 최근 4주 인기 메뉴 판매량을 보고 이번 영업일들을 위한 발주를 5~6개 품목으로 제안하세요.
 금·토 매출이 높고 군 장병 손님이 많습니다. 추울수록 따뜻한 안주, 더울수록 라거 소비가 늘어납니다.
 반드시 아래 [발주 가능 품목 목록]에 있는 품목만, unit 단위로, max_qty 이하로 제안하세요.
 목록에 없는 품목은 절대 제안하지 마세요.
 [발주 가능 품목 목록] {json.dumps(catalog, ensure_ascii=False)}
+[최근 4주 많이 팔린 메뉴] {json.dumps(top_menus, ensure_ascii=False)}
 [요청] {req.get('task', '')}
 [날씨({weather_source})] {json.dumps(weather, ensure_ascii=False)}
 [요일별 평균매출] {json.dumps(stats['요일별_평균매출'], ensure_ascii=False)}
@@ -161,7 +165,7 @@ def order_agent(req: dict) -> AgentResult:
 
 def order_fallback(req: dict, err: str) -> AgentResult:
     """LLM 호출 실패 시 이동평균 추세를 반영한 규칙 기반 기본 발주표를 반환한다."""
-    stats = sales_stats(store_data.DATA)
+    stats = sales_stats()
     up = "상승" in str(stats["이평선_신호"]) or "위" in str(stats["이평선_신호"])
     k = 1.15 if up else 1.0
     items = [

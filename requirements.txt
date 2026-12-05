@@ -11,3 +11,4 @@ requests
 streamlit
 python-dotenv
 openai
+psycopg[binary]
