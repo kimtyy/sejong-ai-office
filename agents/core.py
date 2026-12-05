@@ -36,9 +36,32 @@ def log(msg: str) -> None:
     print(line)
 
 
+def get_secret(key: str, default: str = "") -> str:
+    """환경변수 -> Streamlit st.secrets -> default 순서로 설정값을 안전하게 읽는다."""
+    val = os.environ.get(key)
+    if val is not None and str(val).strip() != "":
+        return str(val).strip()
+
+    try:
+        import streamlit as st
+
+        if key in st.secrets:
+            s_val = st.secrets[key]
+            if s_val is not None and str(s_val).strip() != "":
+                return str(s_val).strip()
+    except Exception:  # noqa: BLE001
+        pass
+
+    return default
+
+
 def has_api_key() -> bool:
-    """OPENAI_API_KEY 환경변수가 설정되어 있는지 확인한다."""
-    return bool(os.environ.get("OPENAI_API_KEY"))
+    """OPENAI_API_KEY가 환경변수 또는 st.secrets에 설정되어 있는지 확인한다."""
+    key = get_secret("OPENAI_API_KEY")
+    if key and not os.environ.get("OPENAI_API_KEY"):
+        # LangChain·OpenAI SDK가 환경변수에서 바로 읽을 수 있도록 동기화
+        os.environ["OPENAI_API_KEY"] = key
+    return bool(key)
 
 
 # ------------------------------------------------------------------

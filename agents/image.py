@@ -11,11 +11,11 @@ import os
 from datetime import datetime
 from pathlib import Path
 
-from .core import AgentResult, has_api_key
+from .core import AgentResult, get_secret, has_api_key
 from .faults import FAULTS
 
-# 이미지 생성 모델명 (.env의 IMAGE_MODEL이 있으면 우선 사용, 실패 시연 시 외부에서 변경 가능)
-IMAGE_MODEL = os.getenv("IMAGE_MODEL", "gpt-image-2")
+# 이미지 생성 모델명 (환경변수/st.secrets의 IMAGE_MODEL 우선 사용, 실패 시연 시 외부 변경 가능)
+IMAGE_MODEL = get_secret("IMAGE_MODEL", "gpt-image-2")
 
 # 한국 동네 수제맥주 호프집 분위기를 고정하기 위한 스타일 가이드
 STYLE_GUIDE = (

@@ -13,7 +13,7 @@ from typing import Callable, Dict, Tuple
 
 import pandas as pd
 
-from .core import log
+from .core import get_secret, log
 from .data import make_sample_data
 from .faults import FAULTS
 
@@ -28,11 +28,11 @@ _fallback_active: bool = False
 
 
 def _requested_mode() -> str:
-    """환경변수 DATA_MODE와 DATABASE_URL을 확인해 요청된 데이터 모드를 결정한다."""
-    explicit = os.environ.get("DATA_MODE", "").strip().lower()
+    """환경변수/secrets의 DATA_MODE와 DATABASE_URL을 확인해 요청된 데이터 모드를 결정한다."""
+    explicit = get_secret("DATA_MODE").lower()
     if explicit in ("demo", "store"):
         return explicit
-    return "store" if os.environ.get("DATABASE_URL", "").strip() else "demo"
+    return "store" if get_secret("DATABASE_URL") else "demo"
 
 
 def current_mode() -> str:
@@ -189,7 +189,7 @@ def _query_store(sql: str, params: tuple = ()) -> Tuple[list, list]:
     if FAULTS.get("db"):
         raise ConnectionError("시연용 고장")
 
-    db_url = os.environ.get("DATABASE_URL", "").strip()
+    db_url = get_secret("DATABASE_URL")
     if not db_url:
         raise ValueError("DATABASE_URL 미설정")
 

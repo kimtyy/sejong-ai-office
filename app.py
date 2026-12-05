@@ -18,7 +18,7 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
-from agents.core import LOG
+from agents.core import LOG, get_secret
 from agents.datasource import (
     clear_cache,
     current_mode,
@@ -60,14 +60,14 @@ if "page" not in st.session_state:
 # 1. 비밀번호 게이트 (환경변수 APP_PASSWORD가 있을 때만 표시)
 # ------------------------------------------------------------------
 def _check_password() -> None:
-    """APP_PASSWORD 환경변수가 설정되어 있으면 비밀번호 인증을 요구한다."""
-    expected = os.environ.get("APP_PASSWORD", "").strip()
+    """APP_PASSWORD가 설정되어 있으면 통과 전까지 DB·KPI·AI 호출을 모두 차단한다."""
+    expected = get_secret("APP_PASSWORD")
     if not expected or st.session_state.get("authenticated"):
         return
 
     st.markdown(
-        f'<div class="app-header"><div><div class="app-title">🍺 사장님 AI 비서실</div>'
-        f'<div class="app-store">{html.escape(get_store_name())}</div></div></div>',
+        '<div class="app-header"><div><div class="app-title">🍺 사장님 AI 비서실</div>'
+        '<div class="app-store">사장님 전용 로그인</div></div></div>',
         unsafe_allow_html=True,
     )
     with st.form("login_form"):
@@ -78,7 +78,7 @@ def _check_password() -> None:
             st.session_state["authenticated"] = True
             st.rerun()
         else:
-            render_alert_card("비밀번호가 올바르지 않습니다.", is_fail=True)
+            render_alert_card("비밀번호가 맞지 않아요", is_fail=True)
     st.stop()
 
 
@@ -178,8 +178,13 @@ def _format_shorts_lines(raw_script: Any) -> List[str]:
     return cleaned
 
 
-def _render_header(store_name: str, active_mode: str, show_fault_badge: bool = True) -> None:
-    """공통 상단 제목, 매장 이름, 데이터 모드 배지를 렌더링한다."""
+def _render_header(
+    store_name: str,
+    active_mode: str,
+    show_fault_badge: bool = True,
+    compact_title: Optional[str] = None,
+) -> None:
+    """상단 헤더를 렌더링한다. compact_title이 있으면 서브페이지용 한 줄 작은 헤더(18px)로 표시."""
     if active_mode == "store":
         badge_html = '<span class="mode-badge">🟢 매장 데이터</span>'
     elif active_mode == "demo":
@@ -188,19 +193,28 @@ def _render_header(store_name: str, active_mode: str, show_fault_badge: bool = T
         badge_html = '<span class="mode-badge fail">🔴 DB 실패 · 데모</span>'
 
     fault_badge = (
-        '<span class="mode-badge warn">🧪 실패 시연 모드</span>'
+        '<span class="mode-badge warn">🧪 실패 시연</span>'
         if (show_fault_badge and any_fault_active())
         else ""
     )
 
-    st.markdown(
-        f'<div class="app-header">'
-        f'<div><div class="app-title">🍺 사장님 AI 비서실</div>'
-        f'<div class="app-store">{html.escape(store_name)}</div></div>'
-        f'<div class="header-badges">{badge_html}{fault_badge}</div>'
-        f"</div>",
-        unsafe_allow_html=True,
-    )
+    if compact_title:
+        st.markdown(
+            f'<div class="app-header compact">'
+            f'<div class="app-title">{html.escape(compact_title)}</div>'
+            f'<div class="header-badges">{badge_html}{fault_badge}</div>'
+            f"</div>",
+            unsafe_allow_html=True,
+        )
+    else:
+        st.markdown(
+            f'<div class="app-header">'
+            f'<div><div class="app-title">🍺 사장님 AI 비서실</div>'
+            f'<div class="app-store">{html.escape(store_name)}</div></div>'
+            f'<div class="header-badges">{badge_html}{fault_badge}</div>'
+            f"</div>",
+            unsafe_allow_html=True,
+        )
 
 
 # 데이터 로드
@@ -479,7 +493,7 @@ if page == "home":
 # 페이지 2: 💬 손님 응대
 # ------------------------------------------------------------------
 elif page == "customer":
-    _render_header(store_name, active_mode, show_fault_badge=True)
+    _render_header(store_name, active_mode, show_fault_badge=True, compact_title="💬 손님 응대")
 
     example_qs = [
         "월요일에도 영업해요?",
@@ -525,7 +539,7 @@ elif page == "customer":
 # 페이지 3: 📈 매출 차트
 # ------------------------------------------------------------------
 elif page == "sales":
-    _render_header(store_name, active_mode, show_fault_badge=True)
+    _render_header(store_name, active_mode, show_fault_badge=True, compact_title="📈 매출 차트")
 
     if daily_df.empty:
         st.info("표시할 매출 데이터가 없습니다.")
@@ -576,7 +590,11 @@ elif page == "sales":
             .encode(
                 x=alt.X("date:T", title="날짜", axis=alt.Axis(format="%-m/%-d")),
                 y=alt.Y("매출(만원):Q", title="매출(만원)"),
-                color=alt.Color("구분:N", scale=color_scale, legend=alt.Legend(orient="bottom", title=None)),
+                color=alt.Color(
+                    "구분:N",
+                    scale=color_scale,
+                    legend=alt.Legend(orient="bottom", title=None, columns=3),
+                ),
                 strokeWidth=alt.StrokeWidth("구분:N", scale=stroke_scale, legend=None),
                 tooltip=[
                     alt.Tooltip("date:T", title="날짜", format="%Y-%m-%d"),
@@ -641,7 +659,7 @@ elif page == "sales":
 # 페이지 4: ⚙️ 설정 (사이드바 대체)
 # ------------------------------------------------------------------
 elif page == "settings":
-    _render_header(store_name, active_mode, show_fault_badge=False)
+    _render_header(store_name, active_mode, show_fault_badge=False, compact_title="⚙️ 설정")
 
     mode_desc = {
         "store": "매장닥터 Supabase DB (읽기 전용 view 연결)",

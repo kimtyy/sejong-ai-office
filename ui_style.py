@@ -83,6 +83,20 @@ def apply_style() -> None:
             flex-wrap: wrap;
             align-items: center;
         }
+        /* 홈 외 서브페이지(손님·매출·설정) 한 줄 컴팩트 헤더 */
+        .app-header.compact {
+            flex-direction: row !important;
+            align-items: center !important;
+            justify-content: space-between !important;
+            margin-bottom: 10px !important;
+        }
+        .app-header.compact .app-title {
+            font-size: 18px !important;
+        }
+        .app-header.compact .mode-badge {
+            font-size: 11px !important;
+            padding: 3px 8px !important;
+        }
         .mode-badge {
             display: inline-flex;
             align-items: center;
