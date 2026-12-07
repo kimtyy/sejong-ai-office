@@ -31,12 +31,20 @@ NEGATIVE = (
 )
 
 
+def _normalize_size(size: str | None) -> str:
+    """허용된 이미지 크기('1024x1024', '1024x1536')만 통과시키고 그 외는 기본 정사각형으로 반환한다."""
+    return size if size in ("1024x1024", "1024x1536") else "1024x1024"
+
+
 def image_agent(req: dict) -> AgentResult:
     """영어 프롬프트를 기반으로 홍보 포스터 이미지를 생성하고 URL 또는 파일 경로를 반환한다."""
     if not has_api_key():
         raise RuntimeError("OPENAI_API_KEY 없음")
 
     from openai import OpenAI
+
+    size = _normalize_size(req.get("size"))
+    is_vertical = size == "1024x1536"
 
     # content 에이전트가 넘긴 장면 설명을 스타일 가이드 및 부정 프롬프트로 감싼다
     scene_prompt = (req.get("image_prompt") or "").strip()
@@ -45,6 +53,12 @@ def image_agent(req: dict) -> AgentResult:
     else:
         final_prompt = f"{STYLE_GUIDE} {NEGATIVE}"
 
+    if is_vertical:
+        final_prompt += (
+            " Vertical portrait composition for a phone screen and Instagram story. "
+            "Main food and drinks in the lower two thirds, calm uncluttered space at the top."
+        )
+
     # 실패 시연 스위치가 켜져 있으면 존재하지 않는 모델명으로 호출해 실제 400 에러를 유도
     model_name = "gpt-image-999" if FAULTS.get("image") else IMAGE_MODEL
 
@@ -52,7 +66,7 @@ def image_agent(req: dict) -> AgentResult:
     res = client.images.generate(
         model=model_name,
         prompt=final_prompt,
-        size="1024x1024",
+        size=size,
         quality="low",
         n=1,
     )
@@ -64,7 +78,8 @@ def image_agent(req: dict) -> AgentResult:
         out_dir = Path("outputs")
         out_dir.mkdir(parents=True, exist_ok=True)
         timestamp = now_kst().strftime("%Y%m%d_%H%M%S")
-        path = out_dir / f"poster_{timestamp}.png"
+        prefix = "poster_v" if is_vertical else "poster"
+        path = out_dir / f"{prefix}_{timestamp}.png"
         with open(path, "wb") as f:
             f.write(base64.b64decode(img.b64_json))
         url = str(path)
@@ -72,7 +87,7 @@ def image_agent(req: dict) -> AgentResult:
     return AgentResult(
         agent="image",
         success=True,
-        data={"url": url, "prompt": final_prompt},
+        data={"url": url, "prompt": final_prompt, "size": size},
         message="홍보 이미지 생성 완료",
     )
 

@@ -270,3 +270,109 @@ def content_fallback(req: dict, err: str) -> AgentResult:
         message="기본 템플릿 제공 (폴백)",
         error=err,
     )
+
+
+# ── 6-G: 블로그 본문 전체 (버튼으로만 호출) ─────────────────────────────
+class BlogBody(BaseModel):
+    """블로그 본문 구조화 응답 형식"""
+
+    paragraphs: List[str] = Field(description="한국어 네이버 블로그 본문 5~6문단. 각 문단 2~4문장.")
+    tags: List[str] = Field(default_factory=list, description="네이버 블로그 태그 5~8개, '#' 없이 한국어 단어")
+    warnings: List[str] = Field(default_factory=list, description="매장 정보에 없는 내용을 요청받은 경우 경고")
+
+
+def _guard_text_list(texts: List[str], store_info: str) -> Tuple[List[str], List[str]]:
+    """문장 목록에 6-F 온도·예약 안전장치를 적용하고 (고친 목록, 수정 내역 경고)를 돌려준다."""
+    temp_fixed: List[str] = []
+    resv_fixed: List[str] = []
+    check_resv = not _store_requires_resv(store_info)
+    out: List[str] = []
+    for t in texts:
+        t, f = _fix_temp_text(str(t))
+        temp_fixed.extend(f)
+        if check_resv:
+            t, f = _fix_resv_text(t)
+            resv_fixed.extend(f)
+        out.append(t)
+    warnings: List[str] = []
+    if temp_fixed:
+        warnings.append("메뉴와 맞지 않는 온도 표현 자동 수정: " + ", ".join(temp_fixed))
+    if resv_fixed:
+        warnings.append("매장 정보와 다른 예약 표현 자동 수정: " + ", ".join(resv_fixed))
+    return out, warnings
+
+
+def blog_full_agent(req: dict) -> AgentResult:
+    """이미 만든 블로그 제목·도입부를 이어받아 5~6문단 본문과 태그를 생성한다.
+
+    req: {"blog_title": str, "blog_intro": str, "featured_menus": list, "instagram": str}
+    """
+    from langchain_core.output_parsers import PydanticOutputParser
+
+    parser = PydanticOutputParser(pydantic_object=BlogBody)
+    store_info = get_store_info()
+    top_menus = get_top_menus(days=28, n=8).to_dict(orient="records")
+    today = today_kst()
+    weekday_ko = "월화수목금토일"[today.weekday()]
+    season = _season_ko(today.month)
+    weather_brief = _get_weather_brief()
+    weather_line = f"\n[날씨 예보] {weather_brief}" if weather_brief else ""
+
+    blog_title = (req.get("blog_title") or "").strip()
+    blog_intro = (req.get("blog_intro") or "").strip()
+    featured = req.get("featured_menus") or []
+
+    prompt = f"""당신은 소상공인 매장의 네이버 블로그 글을 대신 써 주는 마케터입니다.
+아래 [블로그 제목]과 [도입부]를 그대로 이어받아 본문을 완성하세요.
+
+[작성 규칙]
+1. 모두 한국어로, 사장님이 직접 쓴 것처럼 친근한 존댓말로 쓰세요. 5~6문단, 각 문단 2~4문장.
+2. 1문단은 [도입부]를 다듬어 그대로 시작합니다. 중간 문단은 [강조 메뉴]를 중심으로 메뉴 하나당 한 문단씩 맛·어울리는 술·함께 오기 좋은 자리를 소개합니다.
+3. 마지막 문단은 '방문 정보'입니다. [매장 정보]에 적힌 주소·영업시간·주차·예약 방법·전화번호를 **적힌 그대로** 정리하세요. 매장 정보에 없는 항목은 쓰지 마세요.
+4. 현재는 {season}({today.month}월)입니다. 다른 계절 표현을 쓰지 마세요. 계절 분위기는 매장·날씨·조명 같은 분위기에만 쓰고 메뉴 자체의 성질을 바꾸지 마세요.
+5. 메뉴 앞 온도 수식어는 메뉴 성질과 맞을 때만 쓰세요. 빙수·냉면·생맥주·하이볼에 '따뜻한'을 붙이지 마세요.
+6. 메뉴 이름·가격은 [매장 정보]와 [최근 4주 인기 메뉴]에 적힌 그대로만 쓰세요. 없는 메뉴·가격·할인·이벤트를 지어내지 마세요.
+7. [매장 정보]의 표현을 바꾸지 마세요. '예약 가능'을 '예약 필수'로 바꾸는 등 조건을 강하게 만들지 마세요.
+8. 과장 광고("최고", "1등", "가평 최고의") 없이, 손님층·매장 특성도 매장 정보에 있는 것만 쓰세요.
+9. tags에는 지역·메뉴·상황 중심의 한국어 태그 5~8개를 '#' 없이 넣으세요 (예: 가평맛집, 현리호프).
+
+[오늘] {today} ({weekday_ko}요일), {season}{weather_line}
+[블로그 제목] {blog_title}
+[도입부] {blog_intro}
+[강조 메뉴] {json.dumps(featured, ensure_ascii=False)}
+[최근 4주 인기 메뉴] {json.dumps(top_menus, ensure_ascii=False)}
+[매장 정보] {store_info}
+{parser.get_format_instructions()}"""
+
+    body = parser.parse(ask_llm(prompt))
+    paragraphs = [p.strip() for p in body.paragraphs if str(p).strip()]
+    if len(paragraphs) < 3:
+        raise ValueError(f"블로그 본문 문단 부족: {len(paragraphs)}개")
+
+    paragraphs, guard_warnings = _guard_text_list(paragraphs, store_info)
+    warnings = list(body.warnings) + guard_warnings
+    warnings = _check_wrong_season_warning({"blog_intro": "\n".join(paragraphs)}, season, warnings)
+    tags = [t.strip().lstrip("#") for t in body.tags if str(t).strip()][:8]
+
+    return AgentResult(
+        agent="content",
+        success=True,
+        data={"paragraphs": paragraphs, "tags": tags, "warnings": warnings},
+        message="블로그 본문 완료",
+    )
+
+
+def blog_full_fallback(req: dict, err: str) -> AgentResult:
+    """본문 생성 실패 시 도입부만 돌려주고 직접 이어 쓰도록 안내한다."""
+    intro = (req.get("blog_intro") or "").strip()
+    return AgentResult(
+        agent="content",
+        success=False,
+        data={
+            "paragraphs": [intro] if intro else [],
+            "tags": [],
+            "warnings": ["블로그 본문 생성 실패 → 도입부만 제공합니다. 잠시 후 다시 눌러 주세요."],
+        },
+        message="블로그 본문 실패 (폴백)",
+        error=err,
+    )

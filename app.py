@@ -18,7 +18,8 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
-from agents.core import LOG, get_secret, today_kst
+from agents.content import blog_full_agent, blog_full_fallback
+from agents.core import LOG, get_secret, safe_execute, today_kst
 from agents.datasource import (
     clear_cache,
     current_mode,
@@ -28,6 +29,7 @@ from agents.datasource import (
     get_purchases,
 )
 from agents.faults import FAULTS, any_fault_active
+from agents.image import image_agent, image_fallback
 from agents.registry import REGISTRY, run_agent
 from agents.store_profile import get_store_name
 from agents.supervisor import AGENT_LABELS, run_office_stream
@@ -50,6 +52,20 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 apply_style()
+# 세로 포스터 카드 스타일을 기존 포스터 카드와 동일하게 맞춤 (ui_style.py 미수정)
+st.markdown(
+    """<style>
+    .st-key-poster_v_card {
+        background: var(--card-white);
+        border-radius: 16px;
+        box-shadow: var(--shadow);
+        padding: 16px 20px;
+        margin-bottom: 12px;
+        border: 1px solid rgba(27, 42, 65, 0.06);
+    }
+    </style>""",
+    unsafe_allow_html=True,
+)
 
 # 현재 페이지 상태 (home | customer | sales | settings)
 if "page" not in st.session_state:
@@ -333,6 +349,8 @@ if page == "home":
 
         if final_state:
             st.session_state["last_office_state"] = final_state
+            st.session_state.pop("blog_full", None)
+            st.session_state.pop("poster_v", None)
             st.session_state["last_office_log"] = list(LOG)
 
     # 비서실장 결과 렌더링 (통일된 카드 스타일)
@@ -412,6 +430,41 @@ if page == "home":
                 render_alert_card("캔바·미리캔버스 등에서 아래 설명으로 직접 만들 수 있어요", is_fail=False)
                 st.code(img_data.get("prompt", ""), language=None, wrap_lines=True)
 
+        # ④-2 📱 세로 포스터 (버튼 눌렀을 때만 생성)
+        if "content" in results:
+            scene = ((results["content"].get("data") or {}).get("image_prompt") or "").strip()
+            if st.button("📱 세로 포스터 만들기", key="btn_poster_v", width="stretch"):
+                with st.spinner("세로 포스터를 그리는 중이에요 (20~40초)"):
+                    res = safe_execute(
+                        "image",
+                        image_agent,
+                        {"image_prompt": scene, "size": "1024x1536"},
+                        retries=2,
+                        fallback=image_fallback,
+                    )
+                st.session_state["poster_v"] = res.model_dump()
+
+            pv = st.session_state.get("poster_v")
+            if pv:
+                pv_data = pv.get("data") or {}
+                pv_url = pv_data.get("url")
+                pv_path = Path(str(pv_url)) if pv_url else None
+                if pv_url and (str(pv_url).startswith("http") or (pv_path and pv_path.is_file())):
+                    with st.container(key="poster_v_card"):
+                        st.markdown('<div class="ao-card-title">📱 세로 포스터</div>', unsafe_allow_html=True)
+                        st.image(str(pv_url), width="stretch")
+                        if pv_path and pv_path.is_file():
+                            st.download_button(
+                                "⬇️ 세로 포스터 저장",
+                                data=pv_path.read_bytes(),
+                                file_name=f"seolmaek_poster_vertical_{today_kst().strftime('%Y%m%d')}.png",
+                                mime="image/png",
+                                width="stretch",
+                                key="dl_poster_v",
+                            )
+                else:
+                    render_alert_card("세로 포스터를 만들지 못했어요. 잠시 후 다시 눌러 주세요.", is_fail=True)
+
         # ⑤ ✍️ 홍보 콘텐츠 카드 (인스타 / 블로그 / 쇼츠 3탭 + 줄바꿈 복사 박스)
         if "content" in results:
             cdata = results["content"].get("data") or {}
@@ -442,6 +495,40 @@ if page == "home":
                             st.code(blog_copy, language=None, wrap_lines=True)
                         else:
                             st.caption("블로그 문구가 없습니다.")
+
+                        if st.button("📝 본문 전체 쓰기", key="btn_blog_full", width="stretch"):
+                            with st.spinner("블로그 본문을 쓰는 중이에요 (10~20초)"):
+                                res = safe_execute(
+                                    "content",
+                                    blog_full_agent,
+                                    {
+                                        "blog_title": blog_title,
+                                        "blog_intro": blog_intro,
+                                        "featured_menus": cdata.get("featured_menus") or [],
+                                        "instagram": cdata.get("instagram") or "",
+                                    },
+                                    retries=2,
+                                    fallback=blog_full_fallback,
+                                )
+                            st.session_state["blog_full"] = res.model_dump()
+
+                        bf = st.session_state.get("blog_full")
+                        if bf:
+                            bf_data = bf.get("data") or {}
+                            paras = bf_data.get("paragraphs") or []
+                            tags = bf_data.get("tags") or []
+                            st.divider()
+                            for p in paras:
+                                st.write(p)
+                            if tags:
+                                st.caption(" ".join(f"#{t}" for t in tags))
+                            full_copy = "\n\n".join([blog_title] + paras) if blog_title else "\n\n".join(paras)
+                            if tags:
+                                full_copy += "\n\n" + " ".join(f"#{t}" for t in tags)
+                            st.caption("본문 전체 복사하기")
+                            st.code(full_copy, language=None, wrap_lines=True)
+                            for w in bf_data.get("warnings") or []:
+                                render_alert_card(f"⚠️ {w}", is_fail=not bf.get("success", True))
 
                     with p_tab3:
                         shorts_lines = _format_shorts_lines(cdata.get("shorts_script"))
