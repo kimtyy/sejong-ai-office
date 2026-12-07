@@ -7,7 +7,8 @@
 from __future__ import annotations
 
 import json
-from typing import List
+import re
+from typing import List, Tuple
 
 from pydantic import BaseModel, Field
 
@@ -99,6 +100,95 @@ def _check_missing_discount_warning(task: str, store_info: str, existing_warning
     return warnings
 
 
+# ── 6-F: 메뉴 온도 표현·예약 표현 코드 안전장치 ─────────────────────────
+_GUARD_TEXT_FIELDS = ("instagram", "blog_title", "blog_intro")
+
+_HOT_ADJ = "따뜻한|따끈한|따끈따끈한|뜨끈한|뜨끈뜨끈한|뜨거운"
+_COLD_ADJ = "차가운|차디찬|얼음장같은|얼음장 같은"
+_COLD_MENU = "빙수|냉면|생맥주|아이스크림|하이볼|에이드"
+_HOT_MENU = "탕|찌개|전골|국밥|어묵탕|라면"
+# 주의: 국물 요리의 "시원한"은 한국어 관용 표현(시원한 국물)이라 모순으로 보지 않는다.
+
+_Q = "['\"‘’“”「」]?"
+# 메뉴명 앞에 한 단어까지 허용(오레오 빙수, 카스 생맥주). 단 조사로 끝나는 단어(실내에서, 분위기의)는 제외.
+_MENU_PREFIX = r"(?:(?P<pre>[가-힣A-Za-z0-9]{1,6})\s)?[가-힣A-Za-z0-9]*"
+_PARTICLE_END = ("에서", "에", "의", "와", "과", "을", "를", "은", "는", "이", "가", "도", "로", "고", "며", "서")
+_HOT_ON_COLD = re.compile(rf"(?P<adj>{_HOT_ADJ})\s*(?P<menu>{_Q}{_MENU_PREFIX}(?:{_COLD_MENU}))")
+_COLD_ON_HOT = re.compile(rf"(?P<adj>{_COLD_ADJ})\s*(?P<menu>{_Q}{_MENU_PREFIX}(?:{_HOT_MENU}))")
+
+_RESV_MUST = re.compile(
+    r"(?:사전\s*)?예약\s*(?:은|이|도)?\s*(?:꼭\s*)?필수(?P<end>입니다|이에요|예요|에요|이니|니까)?"
+    r"|필수\s*예약"
+)
+
+
+def _fix_temp_text(text: str) -> Tuple[str, List[str]]:
+    """차가운 메뉴 앞 '따뜻한' 류, 뜨거운 메뉴 앞 '차가운' 류 수식어를 지우고 수정 내역을 돌려준다."""
+    fixed: List[str] = []
+
+    def _drop(m: re.Match) -> str:
+        pre = m.group("pre")
+        if pre and pre.endswith(_PARTICLE_END):
+            return m.group(0)  # "따뜻한 실내에서 생맥주"처럼 정상 문장은 그대로 둔다
+        fixed.append(f"{m.group(0)} → {m.group('menu')}".replace("'", "").replace('"', ""))
+        return m.group("menu")
+
+    text = _HOT_ON_COLD.sub(_drop, text)
+    text = _COLD_ON_HOT.sub(_drop, text)
+    return text, fixed
+
+
+def _fix_resv_text(text: str) -> Tuple[str, List[str]]:
+    """'예약 필수' 류 표현을 '예약 가능'으로 바꾸고 수정 내역을 돌려준다."""
+    fixed: List[str] = []
+
+    def _rep(m: re.Match) -> str:
+        end = m.groupdict().get("end")
+        if end in ("입니다", "이에요", "예요", "에요"):
+            new = "예약 가능합니다"
+        elif end in ("이니", "니까"):
+            new = "예약 가능하니"
+        else:
+            new = "예약 가능"
+        fixed.append(f"{m.group(0)} → {new}")
+        return new
+
+    return _RESV_MUST.sub(_rep, text), fixed
+
+
+def _store_requires_resv(store_info: str) -> bool:
+    """매장 정보에 '예약'과 '필수'가 같은 줄에 있으면 True (그때는 예약 필수 표현을 허용)."""
+    return any("예약" in ln and "필수" in ln for ln in store_info.splitlines())
+
+
+def _apply_fact_guards(data: dict, store_info: str, existing_warnings: List[str]) -> List[str]:
+    """홍보 문구 4개 항목에 온도·예약 안전장치를 적용해 data를 고치고, 고친 내역을 warnings에 추가한다."""
+    warnings = list(existing_warnings)
+    temp_fixed: List[str] = []
+    resv_fixed: List[str] = []
+    check_resv = not _store_requires_resv(store_info)
+
+    def _clean(t: str) -> str:
+        t, f = _fix_temp_text(t)
+        temp_fixed.extend(f)
+        if check_resv:
+            t, f = _fix_resv_text(t)
+            resv_fixed.extend(f)
+        return t
+
+    for key in _GUARD_TEXT_FIELDS:
+        if data.get(key):
+            data[key] = _clean(str(data[key]))
+    if data.get("shorts_script"):
+        data["shorts_script"] = [_clean(str(x)) for x in data["shorts_script"]]
+
+    if temp_fixed:
+        warnings.append("메뉴와 맞지 않는 온도 표현 자동 수정: " + ", ".join(temp_fixed))
+    if resv_fixed:
+        warnings.append("매장 정보와 다른 예약 표현 자동 수정: " + ", ".join(resv_fixed))
+    return warnings
+
+
 def content_agent(req: dict) -> AgentResult:
     """매장 정보와 컨텍스트를 바탕으로 한국어 홍보 콘텐츠와 영어 image_prompt를 생성한다."""
     from langchain_core.output_parsers import PydanticOutputParser
@@ -121,14 +211,15 @@ def content_agent(req: dict) -> AgentResult:
 
 [작성 규칙]
 1. instagram, blog_title, blog_intro, shorts_script는 모두 반드시 한국어로 작성하세요. 해시태그도 한국어 위주로 쓰세요. image_prompt만 영어로 작성합니다.
-2. 현재는 {season}({today.month}월)입니다. 계절과 날씨에 맞지 않는 표현(예: 겨울에 '시원한 여름', '#여름음료' 등 다른 계절 표현)을 절대 쓰지 마세요.
+2. 현재는 {season}({today.month}월)입니다. 계절과 날씨에 맞지 않는 표현(예: 겨울에 '시원한 여름', '#여름음료' 등 다른 계절 표현)을 절대 쓰지 마세요. 계절 분위기는 매장·날씨·조명 같은 분위기에만 쓰고, 메뉴 자체의 성질을 바꾸지 마세요.
 3. 메뉴 이름과 가격은 [매장 정보]와 [최근 4주 인기 메뉴 상위 8개]에 적힌 그대로만 사용하세요. 없는 메뉴나 가격을 지어내지 마세요.
 4. 인스타그램 게시글과 15초 쇼츠 대본에는 [최근 4주 인기 메뉴 상위 8개] 또는 [매장 정보]의 실제 메뉴 이름을 반드시 2개 이상 구체적으로 쓰고, 강조한 메뉴 이름을 featured_menus에 넣으세요.
 5. 실제 매장 메뉴와 무관한 이모지(예: 메뉴에 피자가 없는데 🍕 등)는 절대 쓰지 마세요.
 6. 할인·이벤트·혜택은 [매장 정보]에 명확히 적힌 것만 언급하세요. 요청문에 할인 내용이 있더라도 [매장 정보]에 없거나 '(사장님 확인 필요)'로 비어 있으면 홍보글에 절대 쓰지 말고, warnings에 "매장 정보에 없는 할인 요청: <요청 내용>"을 추가하세요.
 7. 과장 광고를 피하고 [매장 정보]에 없는 매장 특성이나 손님층을 지어내지 마세요.
-8. [매장 정보]의 표현을 임의로 바꾸지 마세요. 예를 들어 '예약 가능'을 '예약 필수'처럼 강하게 바꾸거나 매장 정보에 없는 조건을 붙이지 마세요.
+8. [매장 정보]의 표현을 임의로 바꾸지 마세요. 매장 정보에 '예약 가능'이라고 되어 있으면 '예약 필수', '예약은 필수', '사전 예약 필수'라고 절대 쓰지 말고 '예약 가능'이라고만 쓰세요. 매장 정보에 없는 조건도 붙이지 마세요.
 9. image_prompt는 음식·음료·매장 분위기만 영어로 묘사합니다. 사람, 인물, 특정 직업, 할인, 간판, 글자에 관한 내용은 넣지 않습니다.
+10. 메뉴 앞의 온도 수식어(따뜻한/따끈한/뜨거운/시원한/차가운)는 메뉴 성질과 맞을 때만 쓰세요. 빙수·냉면·생맥주·하이볼은 차가운 메뉴이므로 '따뜻한'을 붙이지 마세요(예: '따뜻한 오레오빙수' 금지). 탕·찌개·전골·어묵탕은 뜨거운 메뉴이므로 '차가운'을 붙이지 마세요. 겨울 분위기는 '따뜻한 가게 안에서 즐기는 오레오빙수'처럼 장소·분위기로 표현하세요.
 
 [오늘 날짜·계절] {today} ({weekday_ko}요일), {season}{weather_line}
 [요청] {task}
@@ -139,6 +230,7 @@ def content_agent(req: dict) -> AgentResult:
     content = parser.parse(ask_llm(prompt))
     data = content.model_dump()
     warnings = _check_missing_discount_warning(task, store_info, data.get("warnings", []))
+    warnings = _apply_fact_guards(data, store_info, warnings)
     warnings = _check_wrong_season_warning(data, season, warnings)
     data["warnings"] = warnings
     return AgentResult(
