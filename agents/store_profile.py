@@ -1,7 +1,7 @@
 """
 모드별 매장 정보 및 발주 품목 목록 로더 모듈.
-store 모드에서는 환경변수/Streamlit Secrets(STORE_INFO_MD, STORE_CATALOG_JSON)를 먼저 확인하고,
-없으면 로컬 파일(store_info/store_*)을 읽으며 둘 다 없으면 가짜 정보 대신 예외를 발생시킨다.
+store 모드는 store_info/store_info.md 파일을 먼저 읽고 없으면 Secrets(STORE_INFO_MD)를 사용하며,
+발주 목록(store_catalog.json)은 Secrets(STORE_CATALOG_JSON)를 먼저 확인한 뒤 로컬 파일을 읽는다.
 """
 
 from __future__ import annotations
@@ -37,15 +37,16 @@ def get_store_info() -> str:
     """현재 데이터 모드에 맞는 매장 안내 정보(마크다운 텍스트)를 반환한다."""
     mode = current_mode()
     if mode == "store":
+        path = STORE_INFO_DIR / "store_info.md"
+        if path.exists():
+            return path.read_text(encoding="utf-8").strip()
+
         secret_md = get_secret("STORE_INFO_MD")
         if secret_md:
             return secret_md.strip()
 
-        path = STORE_INFO_DIR / "store_info.md"
-        if not path.exists():
-            log("⚠️ 실제 매장 정보 파일 없음: store_info/store_info.md")
-            raise FileNotFoundError("실제 매장 정보 파일 없음: store_info/store_info.md")
-        return path.read_text(encoding="utf-8").strip()
+        log("⚠️ 실제 매장 정보 파일 없음: store_info/store_info.md")
+        raise FileNotFoundError("실제 매장 정보 파일 없음: store_info/store_info.md")
 
     demo_path = STORE_INFO_DIR / "demo_info.md"
     return demo_path.read_text(encoding="utf-8").strip()
