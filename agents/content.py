@@ -325,6 +325,19 @@ def _check_unlisted_items(texts: List[str], store_info: str) -> List[str]:
     return [f"매장 정보에 없는 품목 언급(사장님 확인): {', '.join(found)}"] if found else []
 
 
+_BAD_TAG_WORDS = ("카페", "레스토랑", "이자카야", "브런치")
+
+
+def _clean_tags(tags: List[str], store_info: str) -> List[str]:
+    """매장 성격과 다른 업종·조사 붙은 말·띄어쓰기 포함 태그를 걸러 최대 8개를 돌려준다."""
+    return [
+        t for t in tags
+        if t and " " not in t
+        and not any(b in t and b not in store_info for b in _BAD_TAG_WORDS)
+        and not t.endswith(("과", "와", "들과", "에서", "으로", "로"))
+    ][:8]
+
+
 def blog_full_agent(req: dict) -> AgentResult:
     """이미 만든 블로그 제목·도입부를 이어받아 5~6문단 본문과 태그를 생성한다.
 
@@ -357,7 +370,7 @@ def blog_full_agent(req: dict) -> AgentResult:
 6. 메뉴 이름·가격은 [매장 정보]와 [최근 4주 인기 메뉴]에 적힌 그대로만 쓰세요. 없는 메뉴·가격·할인·이벤트를 지어내지 마세요.
 7. [매장 정보]의 표현을 바꾸지 마세요. '예약 가능'을 '예약 필수'로 바꾸는 등 조건을 강하게 만들지 마세요.
 8. 과장 광고("최고", "1등", "가평 최고의") 없이, 손님층·매장 특성도 매장 정보에 있는 것만 쓰세요.
-9. tags에는 지역·메뉴·상황 중심의 한국어 태그 5~8개를 '#' 없이 넣으세요 (예: 가평맛집, 현리호프).
+9. tags에는 한국어 태그 5~8개를 '#' 없이 넣으세요. 지역(가평맛집, 현리맛집, 가평술집 등)·실제 메뉴 이름·방문 상황(회식장소, 단체모임 등) 중심으로 쓰고, 매장 성격과 다른 업종(카페, 디저트카페, 레스토랑, 이자카야 등)이나 '친구들과'처럼 조사가 붙은 말은 쓰지 마세요.
 10. 같은 표현('친구들과', '예약 가능', '따뜻한 분위기' 등)을 여러 문단에 반복하지 마세요. 문단마다 함께 오기 좋은 자리를 다르게(동료 회식, 가족, 연인, 단체 등 매장 정보에 맞는 범위에서) 쓰세요.
 
 [오늘] {today} ({weekday_ko}요일), {season}{weather_line}
@@ -378,6 +391,7 @@ def blog_full_agent(req: dict) -> AgentResult:
     warnings = _check_wrong_season_warning({"blog_intro": "\n".join(paragraphs)}, season, warnings)
     warnings.extend(_check_unlisted_items(paragraphs, store_info))
     tags = [t.strip().lstrip("#") for t in body.tags if str(t).strip()][:8]
+    tags = _clean_tags(tags, store_info)
 
     return AgentResult(
         agent="content",
