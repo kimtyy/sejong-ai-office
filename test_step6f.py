@@ -48,6 +48,11 @@ def run_unit_tests() -> bool:
         ("단체 손님은 예약 필수입니다.", "단체 손님은 예약 가능합니다.", 1),
         ("사전 예약 필수", "예약 가능", 1),
         ("필수 예약", "예약 가능", 1),
+        ("예약은 필수 아니지만, 미리 전화 주세요", "예약은 필수 아니지만, 미리 전화 주세요", 0),
+        ("예약은 필수가 아니에요", "예약은 필수가 아니에요", 0),
+        ("예약이 필수는 아니지만", "예약이 필수는 아니지만", 0),
+        ("예약 필수는 아닙니다", "예약 필수는 아닙니다", 0),
+        ("필수 예약은 아니에요", "필수 예약은 아니에요", 0),
     ]
     for src, expected, exp_cnt in resv_cases:
         def _make_resv_fn(s=src, e=expected, c=exp_cnt):
@@ -127,13 +132,23 @@ def run_live_tests(runs: int = 3) -> bool:
         resv_hits = _RESV_MUST.findall(joined)
         # 3) 계절 불일치 warnings 검사
         season_warns = [w for w in warnings if "계절" in str(w)]
+        # 4) 부정문이 깨진 표현("예약 가능 아니") 검사
+        broken_neg = "예약 가능 아니" in joined
 
-        ok = (len(remaining_temp) == 0) and (len(resv_hits) == 0) and (len(season_warns) == 0)
+        ok = (
+            (len(remaining_temp) == 0)
+            and (len(resv_hits) == 0)
+            and (len(season_warns) == 0)
+            and (not broken_neg)
+        )
         if not ok:
             all_ok = False
 
         print(f"\n--- [{idx}회] {'PASS' if ok else 'FAIL'} (mode={state.get('mode')}, elapsed={state.get('elapsed')}초) ---")
-        print(f"  온도 모순 잔여: {len(remaining_temp)}건 | 예약 필수 잔여: {len(resv_hits)}건 | 계절 불일치 경고: {len(season_warns)}건")
+        print(
+            f"  온도 모순 잔여: {len(remaining_temp)}건 | 예약 필수 잔여: {len(resv_hits)}건 | "
+            f"계절 불일치 경고: {len(season_warns)}건 | 부정문 깨짐: {broken_neg}"
+        )
         print(f"  warnings({len(warnings)}건): {warnings}")
         print(f"  instagram: {cdata.get('instagram', '')}")
 

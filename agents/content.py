@@ -117,8 +117,10 @@ _HOT_ON_COLD = re.compile(rf"(?P<adj>{_HOT_ADJ})\s*(?P<menu>{_Q}{_MENU_PREFIX}(?
 _COLD_ON_HOT = re.compile(rf"(?P<adj>{_COLD_ADJ})\s*(?P<menu>{_Q}{_MENU_PREFIX}(?:{_HOT_MENU}))")
 
 _RESV_MUST = re.compile(
-    r"(?:사전\s*)?예약\s*(?:은|이|도)?\s*(?:꼭\s*)?필수(?P<end>입니다|이에요|예요|에요|이니|니까)?"
-    r"|필수\s*예약"
+    r"(?:사전\s*)?예약\s*(?:은|이|도)?\s*(?:꼭\s*)?필수"
+    r"(?!\s*(?:는|가|이)?\s*아니|\s*(?:는|가)?\s*아닙)"  # '필수 아니지만', '필수가 아니에요', '필수는 아닙니다'는 제외
+    r"(?P<end>입니다|이에요|예요|에요|이니|니까)?"
+    r"|필수\s*예약(?!\s*(?:은|이)?\s*(?:아니|아닙))"
 )
 
 
