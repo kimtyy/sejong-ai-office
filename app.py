@@ -52,7 +52,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 apply_style()
-# 세로 포스터 카드 스타일을 기존 포스터 카드와 동일하게 맞춤 (ui_style.py 미수정)
+# 세로 포스터 카드 스타일 및 홍보 탭(segmented_control) 스타일 (ui_style.py 미수정)
 st.markdown(
     """<style>
     .st-key-poster_v_card {
@@ -62,6 +62,18 @@ st.markdown(
         padding: 16px 20px;
         margin-bottom: 12px;
         border: 1px solid rgba(27, 42, 65, 0.06);
+    }
+    .st-key-promo_card [data-baseweb="button-group"] button {
+        background-color: #FAF7F2 !important;
+        color: #1B2A41 !important;
+        border: 1px solid rgba(27, 42, 65, 0.14) !important;
+        font-weight: 600 !important;
+    }
+    .st-key-promo_card [data-baseweb="button-group"] button[aria-pressed="true"],
+    .st-key-promo_card [data-baseweb="button-group"] button[kind="segmented_controlActive"] {
+        background-color: #1B2A41 !important;
+        color: #FFFFFF !important;
+        border-color: #1B2A41 !important;
     }
     </style>""",
     unsafe_allow_html=True,
@@ -174,6 +186,16 @@ def _compute_kpi_summary(daily: pd.DataFrame, purchases: pd.DataFrame, liquor: p
             out["last_order_man"] = float(by_date.iloc[-1]) / 10000.0
 
     return out
+
+
+def _md_safe(text: str) -> str:
+    """AI가 만든 글을 st.write/st.markdown으로 보여줄 때 '~'가 취소선으로 바뀌지 않도록 이스케이프한다."""
+    return str(text).replace("~", "\\~")
+
+
+def _html_safe(text: str) -> str:
+    """HTML 카드에 들어가는 AI 문장에서 '~'가 마크다운 취소선으로 깨지지 않도록 엔티티로 변환한다."""
+    return html.escape(str(text)).replace("~", "&#126;")
 
 
 def _format_shorts_lines(raw_script: Any) -> List[str]:
@@ -351,6 +373,7 @@ if page == "home":
             st.session_state["last_office_state"] = final_state
             st.session_state.pop("blog_full", None)
             st.session_state.pop("poster_v", None)
+            st.session_state.pop("promo_tab", None)
             st.session_state["last_office_log"] = list(LOG)
 
     # 비서실장 결과 렌더링 (통일된 카드 스타일)
@@ -362,12 +385,12 @@ if page == "home":
         # ① 경고 카드
         for alert in parts.get("alerts") or []:
             is_fail = "실패" in alert or "🔴" in alert
-            render_alert_card(alert, is_fail=is_fail)
+            render_alert_card(str(alert).replace("~", "～"), is_fail=is_fail)
 
         # ② 요약 카드
         summary_text = (parts.get("summary") or "").strip()
         if summary_text:
-            summary_html = "<br>".join(html.escape(ln) for ln in summary_text.splitlines() if ln.strip())
+            summary_html = "<br>".join(_html_safe(ln) for ln in summary_text.splitlines() if ln.strip())
             render_section_card("요약", f'<div style="line-height:1.6;">{summary_html}</div>', tone="gold")
 
         # ③ 📦 발주 카드
@@ -465,30 +488,40 @@ if page == "home":
                 else:
                     render_alert_card("세로 포스터를 만들지 못했어요. 잠시 후 다시 눌러 주세요.", is_fail=True)
 
-        # ⑤ ✍️ 홍보 콘텐츠 카드 (인스타 / 블로그 / 쇼츠 3탭 + 줄바꿈 복사 박스)
+        # ⑤ ✍️ 홍보 콘텐츠 카드 (인스타 / 블로그 / 쇼츠 선택 유지 + 줄바꿈 복사 박스)
         if "content" in results:
             cdata = results["content"].get("data") or {}
             if cdata:
                 with st.container(key="promo_card"):
                     st.markdown('<div class="ao-card-title">✍️ 홍보 콘텐츠</div>', unsafe_allow_html=True)
-                    p_tab1, p_tab2, p_tab3 = st.tabs(["인스타", "블로그", "쇼츠"])
+                    promo_tab = (
+                        st.segmented_control(
+                            "홍보 종류",
+                            ["인스타", "블로그", "쇼츠"],
+                            default="인스타",
+                            key="promo_tab",
+                            label_visibility="collapsed",
+                            width="stretch",
+                        )
+                        or "인스타"
+                    )
 
-                    with p_tab1:
+                    if promo_tab == "인스타":
                         insta_text = (cdata.get("instagram") or "").strip()
                         if insta_text:
-                            st.write(insta_text)
+                            st.write(_md_safe(insta_text))
                             st.caption("복사하기")
                             st.code(insta_text, language=None, wrap_lines=True)
                         else:
                             st.caption("인스타그램 문구가 없습니다.")
 
-                    with p_tab2:
+                    elif promo_tab == "블로그":
                         blog_title = (cdata.get("blog_title") or "").strip()
                         blog_intro = (cdata.get("blog_intro") or "").strip()
                         if blog_title:
-                            st.markdown(f"**{blog_title}**")
+                            st.markdown(f"**{_md_safe(blog_title)}**")
                         if blog_intro:
-                            st.write(blog_intro)
+                            st.write(_md_safe(blog_intro))
                         blog_copy = "\n\n".join(x for x in (blog_title, blog_intro) if x)
                         if blog_copy:
                             st.caption("복사하기")
@@ -519,7 +552,7 @@ if page == "home":
                             tags = bf_data.get("tags") or []
                             st.divider()
                             for p in paras:
-                                st.write(p)
+                                st.write(_md_safe(p))
                             if tags:
                                 st.caption(" ".join(f"#{t}" for t in tags))
                             full_copy = "\n\n".join([blog_title] + paras) if blog_title else "\n\n".join(paras)
@@ -528,13 +561,13 @@ if page == "home":
                             st.caption("본문 전체 복사하기")
                             st.code(full_copy, language=None, wrap_lines=True)
                             for w in bf_data.get("warnings") or []:
-                                render_alert_card(f"⚠️ {w}", is_fail=not bf.get("success", True))
+                                render_alert_card(f"⚠️ {str(w).replace('~', '～')}", is_fail=not bf.get("success", True))
 
-                    with p_tab3:
+                    else:
                         shorts_lines = _format_shorts_lines(cdata.get("shorts_script"))
                         if shorts_lines:
                             for idx, line in enumerate(shorts_lines, start=1):
-                                st.write(f"{idx}. {line}")
+                                st.write(f"{idx}. {_md_safe(line)}")
                             shorts_copy = "\n".join(f"{idx}. {line}" for idx, line in enumerate(shorts_lines, 1))
                             st.caption("복사하기")
                             st.code(shorts_copy, language=None, wrap_lines=True)
@@ -542,7 +575,7 @@ if page == "home":
                             st.caption("쇼츠 대본이 없습니다.")
 
             for w in cdata.get("warnings") or []:
-                render_alert_card(f"⚠️ {w}", is_fail=False)
+                render_alert_card(f"⚠️ {str(w).replace('~', '～')}", is_fail=False)
 
         # ⑥ ✅ 할 일 카드 (다른 결과 카드와 동일한 모양)
         checklist = parts.get("checklist") or []
@@ -556,7 +589,7 @@ if page == "home":
         with st.expander("🔍 자세히 보기"):
             plan = state.get("plan") or {}
             if plan.get("reasoning"):
-                st.markdown(f"**계획 근거:** {plan['reasoning']}")
+                st.markdown(f"**계획 근거:** {_md_safe(plan['reasoning'])}")
 
             status_chips = []
             for aname, ares in results.items():
@@ -588,13 +621,13 @@ if page == "home":
                 if adjusted:
                     st.markdown("**발주 검증 제외·조정 내역**")
                     for adj in adjusted:
-                        st.write(f"- {adj}")
+                        st.write(f"- {_md_safe(adj)}")
 
             if "sales" in results and results["sales"].get("data"):
                 insight = results["sales"]["data"].get("insight")
                 if insight:
                     st.markdown("**매출 분석**")
-                    st.write(insight)
+                    st.write(_md_safe(insight))
 
             if "image" in results and results["image"].get("success"):
                 img_prompt = (results["image"].get("data") or {}).get("prompt")
@@ -647,7 +680,7 @@ elif page == "customer":
     if last_res:
         answer_text = (last_res.get("data") or {}).get("answer", "")
         q_asked = st.session_state.get("last_customer_q", "")
-        ans_html = "<br>".join(html.escape(ln) for ln in answer_text.splitlines())
+        ans_html = "<br>".join(_html_safe(ln) for ln in answer_text.splitlines())
         render_section_card(
             f"💬 추천 답변 ({q_asked})",
             f'<div style="font-size:16px;line-height:1.65;color:#1B2A41;">{ans_html}</div>',

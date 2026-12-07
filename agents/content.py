@@ -222,6 +222,7 @@ def content_agent(req: dict) -> AgentResult:
 8. [매장 정보]의 표현을 임의로 바꾸지 마세요. 매장 정보에 '예약 가능'이라고 되어 있으면 '예약 필수', '예약은 필수', '사전 예약 필수'라고 절대 쓰지 말고 '예약 가능'이라고만 쓰세요. 매장 정보에 없는 조건도 붙이지 마세요.
 9. image_prompt는 음식·음료·매장 분위기만 영어로 묘사합니다. 사람, 인물, 특정 직업, 할인, 간판, 글자에 관한 내용은 넣지 않습니다.
 10. 메뉴 앞의 온도 수식어(따뜻한/따끈한/뜨거운/시원한/차가운)는 메뉴 성질과 맞을 때만 쓰세요. 빙수·냉면·생맥주·하이볼은 차가운 메뉴이므로 '따뜻한'을 붙이지 마세요(예: '따뜻한 오레오빙수' 금지). 탕·찌개·전골·어묵탕은 뜨거운 메뉴이므로 '차가운'을 붙이지 마세요. 겨울 분위기는 '따뜻한 가게 안에서 즐기는 오레오빙수'처럼 장소·분위기로 표현하세요.
+11. 메뉴의 맛·재료·만드는 법·종류·곁들임(어울리는 음료나 음식)은 [매장 정보]에 적힌 설명만 쓰세요. 설명이 없는 메뉴는 이름과 '최근 인기 메뉴'라는 사실만 쓰고, 맛이나 재료를 상상해서 쓰지 마세요. 매장 메뉴에 없는 음료(차, 커피, 와인 등)를 곁들임으로 추천하지 마세요.
 
 [오늘 날짜·계절] {today} ({weekday_ko}요일), {season}{weather_line}
 [요청] {task}
@@ -233,6 +234,17 @@ def content_agent(req: dict) -> AgentResult:
     data = content.model_dump()
     warnings = _check_missing_discount_warning(task, store_info, data.get("warnings", []))
     warnings = _apply_fact_guards(data, store_info, warnings)
+    warnings.extend(
+        _check_unlisted_items(
+            [
+                data.get("instagram") or "",
+                data.get("blog_title") or "",
+                data.get("blog_intro") or "",
+                *(data.get("shorts_script") or []),
+            ],
+            store_info,
+        )
+    )
     warnings = _check_wrong_season_warning(data, season, warnings)
     data["warnings"] = warnings
     return AgentResult(
@@ -302,6 +314,17 @@ def _guard_text_list(texts: List[str], store_info: str) -> Tuple[List[str], List
     return out, warnings
 
 
+# 매장 메뉴에 없을 가능성이 높은 곁들임 품목 (매장 정보에 없으면 경고)
+_UNLISTED_ITEMS = ("차 한 잔", "따뜻한 차", "커피", "와인", "막걸리", "칵테일", "위스키", "사케", "피자", "파스타", "스테이크")
+
+
+def _check_unlisted_items(texts: List[str], store_info: str) -> List[str]:
+    """홍보 문구에 매장 정보에 없는 곁들임 품목이 나오면 경고 문구 목록을 돌려준다."""
+    joined = "\n".join(str(t) for t in texts)
+    found = [w for w in _UNLISTED_ITEMS if w in joined and w not in store_info]
+    return [f"매장 정보에 없는 품목 언급(사장님 확인): {', '.join(found)}"] if found else []
+
+
 def blog_full_agent(req: dict) -> AgentResult:
     """이미 만든 블로그 제목·도입부를 이어받아 5~6문단 본문과 태그를 생성한다.
 
@@ -327,14 +350,15 @@ def blog_full_agent(req: dict) -> AgentResult:
 
 [작성 규칙]
 1. 모두 한국어로, 사장님이 직접 쓴 것처럼 친근한 존댓말로 쓰세요. 5~6문단, 각 문단 2~4문장.
-2. 1문단은 [도입부]를 다듬어 그대로 시작합니다. 중간 문단은 [강조 메뉴]를 중심으로 메뉴 하나당 한 문단씩 맛·어울리는 술·함께 오기 좋은 자리를 소개합니다.
-3. 마지막 문단은 '방문 정보'입니다. [매장 정보]에 적힌 주소·영업시간·주차·예약 방법·전화번호를 **적힌 그대로** 정리하세요. 매장 정보에 없는 항목은 쓰지 마세요.
+2. 1문단은 [도입부]를 다듬어 그대로 시작합니다. 중간 문단은 [강조 메뉴]를 중심으로 메뉴 하나당 한 문단씩 맛·어울리는 술·함께 오기 좋은 자리를 소개합니다. 메뉴 설명은 [매장 정보]에 적힌 내용만 쓰고, 설명이 없는 메뉴는 '최근 많이 찾으시는 메뉴'처럼 사실만 쓰세요. 매장 메뉴에 없는 음료·음식을 곁들임으로 추천하지 마세요.
+3. 마지막 문단은 '방문 정보'입니다. [매장 정보]에 적힌 주소·영업시간·주차·예약 방법·전화번호를 **적힌 그대로** 정리하세요. 매장 정보에 없는 항목은 쓰지 마세요. 주소·영업시간·주차·예약·전화번호는 마지막 '방문 정보' 문단에서만 한 번 쓰고, 앞 문단에는 쓰지 마세요.
 4. 현재는 {season}({today.month}월)입니다. 다른 계절 표현을 쓰지 마세요. 계절 분위기는 매장·날씨·조명 같은 분위기에만 쓰고 메뉴 자체의 성질을 바꾸지 마세요.
 5. 메뉴 앞 온도 수식어는 메뉴 성질과 맞을 때만 쓰세요. 빙수·냉면·생맥주·하이볼에 '따뜻한'을 붙이지 마세요.
 6. 메뉴 이름·가격은 [매장 정보]와 [최근 4주 인기 메뉴]에 적힌 그대로만 쓰세요. 없는 메뉴·가격·할인·이벤트를 지어내지 마세요.
 7. [매장 정보]의 표현을 바꾸지 마세요. '예약 가능'을 '예약 필수'로 바꾸는 등 조건을 강하게 만들지 마세요.
 8. 과장 광고("최고", "1등", "가평 최고의") 없이, 손님층·매장 특성도 매장 정보에 있는 것만 쓰세요.
 9. tags에는 지역·메뉴·상황 중심의 한국어 태그 5~8개를 '#' 없이 넣으세요 (예: 가평맛집, 현리호프).
+10. 같은 표현('친구들과', '예약 가능', '따뜻한 분위기' 등)을 여러 문단에 반복하지 마세요. 문단마다 함께 오기 좋은 자리를 다르게(동료 회식, 가족, 연인, 단체 등 매장 정보에 맞는 범위에서) 쓰세요.
 
 [오늘] {today} ({weekday_ko}요일), {season}{weather_line}
 [블로그 제목] {blog_title}
@@ -352,6 +376,7 @@ def blog_full_agent(req: dict) -> AgentResult:
     paragraphs, guard_warnings = _guard_text_list(paragraphs, store_info)
     warnings = list(body.warnings) + guard_warnings
     warnings = _check_wrong_season_warning({"blog_intro": "\n".join(paragraphs)}, season, warnings)
+    warnings.extend(_check_unlisted_items(paragraphs, store_info))
     tags = [t.strip().lstrip("#") for t in body.tags if str(t).strip()][:8]
 
     return AgentResult(
