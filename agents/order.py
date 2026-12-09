@@ -7,6 +7,7 @@ Open-Meteo 날씨 예보, 매출 통계, 매장 이벤트, 인기 메뉴 판매�
 from __future__ import annotations
 
 import json
+import math
 import re
 import statistics
 from datetime import date, timedelta
@@ -19,7 +20,7 @@ from .core import AgentResult, ask_llm, log, today_kst
 from .datasource import get_daily, get_events, get_liquor_orders, get_purchases, get_top_menus
 from .faults import FAULTS
 from .sales import sales_stats
-from .store_config import get_config, open_weekdays, weekday_ko
+from .store_config import get_config, next_order, open_weekdays, weekday_ko
 from .store_profile import get_order_catalog
 
 
@@ -278,27 +279,35 @@ def _format_trend_note(
     return prefix + body
 
 
-STOCK_OPTIONS: Tuple[str, ...] = ("그대로", "재고 충분", "재고 조금", "재고 없음")
+STOCK_OPTIONS: Tuple[str, ...] = ("보통", "넉넉함", "거의 없음")
 
 _STOCK_ALIASES: Dict[str, str] = {
-    "그대로": "그대로",
-    "재고 충분": "재고 충분",
-    "충분": "재고 충분",
-    "재고 조금": "재고 조금",
-    "조금": "재고 조금",
-    "재고 없음": "재고 없음",
-    "없음": "재고 없음",
+    "보통": "보통",
+    "그대로": "보통",
+    "넉넉함": "넉넉함",
+    "재고 넉넉함": "넉넉함",
+    "충분": "넉넉함",
+    "재고 충분": "넉넉함",
+    "거의 없음": "거의 없음",
+    "재고 거의 없음": "거의 없음",
+    "없음": "거의 없음",
+    "재고 없음": "거의 없음",
+}
+
+_STOCK_DISPLAY_LABELS: Dict[str, str] = {
+    "보통": "보통",
+    "넉넉함": "재고 넉넉함",
+    "거의 없음": "재고 거의 없음",
 }
 
 
 def apply_stock(items: List[dict], choices: Dict[str, str]) -> List[dict]:
-    """사장님이 선택한 품목별 재고 상태에 따라 최종 발주 수량(user_qty)을 계산하는 순수 함수.
+    """사장님이 선택한 품목별 재고 상태(3단계)에 따라 최종 발주 수량(user_qty)을 계산하는 순수 함수.
 
     규칙:
-      - 그대로(기본): final_qty 유지
-      - 재고 충분: 0
-      - 재고 조금: max(0, final_qty - 1)
-      - 재고 없음: final_qty + 1 (max_qty > 0이면 max_qty 이하)
+      - 보통(기본): final_qty 유지
+      - 넉넉함: 0 (이번엔 건너뜀)
+      - 거의 없음: final_qty + 1 (max_qty > 0이면 max_qty 이하)
     """
     choices = choices or {}
     out: List[dict] = []
@@ -308,14 +317,12 @@ def apply_stock(items: List[dict], choices: Dict[str, str]) -> List[dict]:
         base_final = int(it.get("final_qty", it.get("qty", 0)))
         max_qty = int(it.get("max_qty") or 0)
 
-        raw_choice = str(choices.get(name, "그대로") or "그대로").strip()
-        choice = _STOCK_ALIASES.get(raw_choice, "그대로")
+        raw_choice = str(choices.get(name, "보통") or "보통").strip()
+        choice = _STOCK_ALIASES.get(raw_choice, "보통")
 
-        if choice == "재고 충분":
+        if choice == "넉넉함":
             user_qty = 0
-        elif choice == "재고 조금":
-            user_qty = max(0, base_final - 1)
-        elif choice == "재고 없음":
+        elif choice == "거의 없음":
             user_qty = base_final + 1
             if max_qty > 0:
                 user_qty = min(user_qty, max_qty)
@@ -349,19 +356,20 @@ def build_final_order(
         unit = str(it.get("unit", ""))
         app_qty = int(it.get("final_qty", it.get("qty", 0)))
         user_qty = int(it.get("user_qty", app_qty))
-        choice = str(it.get("stock_choice", "그대로"))
+        choice = str(it.get("stock_choice", "보통"))
+        choice_disp = _STOCK_DISPLAY_LABELS.get(choice, choice)
         unit_price = it.get("unit_price")
         price_val = int(unit_price) if (unit_price is not None and int(unit_price) > 0) else None
         cost_val = (user_qty * price_val) if price_val is not None else None
 
         if user_qty != app_qty:
-            changed_lines.append(f"{name} {app_qty} → {user_qty} ({choice})")
+            changed_lines.append(f"{name} {app_qty} → {user_qty} ({choice_disp})")
 
         comparison_rows.append(
             {
                 "품목": name,
                 "앱 제안": app_qty,
-                "재고 선택": choice,
+                "재고 선택": choice_disp,
                 "최종": user_qty,
                 "단가": price_val if price_val is not None else "",
                 "금액": cost_val if cost_val is not None else "",
@@ -465,15 +473,24 @@ def format_order_sms(
     final_items: List[dict],
     cfg: Optional[Dict] = None,
     today: Optional[date] = None,
+    target_order: Optional[Dict] = None,
 ) -> str:
     """거래처에 보낼 발주 문자 형식을 생성한다."""
     c = cfg or get_config()
     cur = today or today_kst()
     store_name = str(c.get("store_name") or "매장").strip()
     supplier = str(c.get("supplier") or "거래처").strip()
-    order_wd = int(c.get("order_weekday", 2))
-    days_until = (order_wd - cur.weekday()) % 7
-    order_dt = cur + timedelta(days=days_until)
+
+    no = target_order if target_order is not None else next_order(today=cur, cfg=c)
+    order_wd = int(no.get("order_weekday", 2)) % 7
+    raw_odt = no.get("order_date")
+    if isinstance(raw_odt, date):
+        order_dt = raw_odt
+    elif isinstance(raw_odt, str) and len(raw_odt) >= 10:
+        order_dt = date.fromisoformat(raw_odt[:10])
+    else:
+        days_until = (order_wd - cur.weekday()) % 7
+        order_dt = cur + timedelta(days=days_until)
     date_label = f"{order_dt.month}/{order_dt.day} {weekday_ko(order_wd)}"
 
     lines = [f"[{store_name}] {supplier} 발주 ({date_label})"]
@@ -490,19 +507,61 @@ def format_order_sms(
     return "\n".join(lines)
 
 
+def compute_delivery_share(
+    target_order: Optional[Dict],
+    sales_summary: dict,
+    open_wds: Optional[List[int]] = None,
+) -> float:
+    """이번 입고일부터 다음 입고일 전날까지 덮는 영업일 매출 비중(share)을 계산한다. 주 1회 매장은 1.0."""
+    if not target_order or int(target_order.get("orders_per_week", 1)) <= 1:
+        return 1.0
+
+    cover_wds = [int(w) % 7 for w in (target_order.get("cover_open_weekdays") or [])]
+    all_open = [int(w) % 7 for w in (open_wds if open_wds is not None else open_weekdays())]
+    if not cover_wds or not all_open:
+        return 1.0
+
+    by_wd = sales_summary.get("요일별_평균매출") or {}
+
+    def _wd_val(wd_i: int) -> float:
+        ko = weekday_ko(wd_i)
+        v = by_wd.get(f"{ko}요일", by_wd.get(ko))
+        return float(v) if v is not None else 0.0
+
+    week_sum = sum(_wd_val(w) for w in all_open)
+    cover_sum = sum(_wd_val(w) for w in cover_wds)
+    if week_sum > 0 and cover_sum > 0:
+        return cover_sum / week_sum
+    return len(cover_wds) / max(len(all_open), 1)
+
+
+def format_cover_period(target_order: Optional[Dict]) -> str:
+    """주 1회 / 주 여러 회에 맞는 덮는 기간 표현 문구를 생성한다."""
+    if not target_order:
+        return "다음 입고 후 일주일"
+    deliv_ko = weekday_ko(int(target_order.get("delivery_weekday", 3)))
+    if int(target_order.get("orders_per_week", 1)) <= 1:
+        return f"다음 입고({deliv_ko}) 후 일주일"
+    next_ko = weekday_ko(int(target_order.get("next_delivery_weekday", 3)))
+    return f"다음 입고({deliv_ko})부터 {next_ko}요일 입고 전까지"
+
+
 def decide_quantities(
     catalog: List[dict],
     order_history: pd.DataFrame,
     sales_summary: dict,
     request_text: str = "",
+    target_order: Optional[Dict] = None,
+    open_wds: Optional[List[int]] = None,
 ) -> List[dict]:
     """발주 품목과 수량을 코드로 결정하는 순수 함수 (같은 입력이면 항상 같은 결과).
 
     규칙:
-      1. 품목별 기본 수량(base_qty) = 최근 4회 발주의 수량 중앙값(정수 반올림). 4회 미만이면 typical 하한.
+      1. 품목별 기본 수량(base_qty) = 같은 입고 요일 최근 4회 발주의 수량 중앙값(정수 반올림).
+         4회 미만이면 (typical 하한 × share) 반올림.
       2. 수요 보정(adjust) = 최근 추세 trend = ma5 / ma20 - 1.
          +10% 이상이면 +1, -10% 이하이면 -1, 그 사이 또는 ma5/ma20 누락 시 0.
-      3. typical 범위(하한~상한)로 자르고 max_qty를 넘지 않음.
+      3. typical 범위는 share로 환산([floor(하한×share), ceil(상한×share)])해 자르고 max_qty를 넘지 않음.
       4. ordered_weeks 절반 미만 저빈도 품목은 요청문에 직접 언급되지 않으면 제외.
       5. 요청문에 품목·수량이 직접 지정된 경우 지정 수량 우선 (max_qty 제한).
     """
@@ -520,12 +579,23 @@ def decide_quantities(
         elif trend_ratio <= -0.10:
             adjust = -1
 
-    # 최근 4회 발주 날짜 추출
+    # 대상 발주 입고 요일 및 주간 매출 비중(share)
+    orders_per_week = int(target_order.get("orders_per_week", 1)) if target_order else 1
+    delivery_wd = int(target_order["delivery_weekday"]) % 7 if (target_order and "delivery_weekday" in target_order) else None
+    share = compute_delivery_share(target_order, sales_summary, open_wds=open_wds)
+
+    # 최근 4회 발주 날짜 추출 (주 2회 이상이면 반드시 같은 입고 요일끼리만 필터링)
     recent_hist = pd.DataFrame()
     recent_dates: List = []
     if order_history is not None and not order_history.empty and "date" in order_history.columns:
         hist = order_history.copy()
         hist["date"] = pd.to_datetime(hist["date"])
+        if delivery_wd is not None:
+            same_wd = hist[hist["date"].dt.weekday == delivery_wd]
+            if orders_per_week > 1:
+                hist = same_wd
+            elif len(same_wd["date"].dropna().unique()) >= 4:
+                hist = same_wd
         all_dates = sorted(hist["date"].dropna().unique())
         recent_dates = all_dates[-4:]
         recent_hist = hist[hist["date"].isin(recent_dates)]
@@ -537,12 +607,19 @@ def decide_quantities(
         max_qty = int(spec.get("max_qty", 0))
         typ_low, typ_high = _parse_typical_range(spec.get("typical"))
 
+        # share 환산 typical 범위 (주 1회면 share == 1.0이라 기존과 동일)
+        if share < 0.9999:
+            scaled_low = max(1, math.floor(typ_low * share)) if typ_low is not None else None
+            scaled_high = max(scaled_low or 1, math.ceil(typ_high * share)) if typ_high is not None else None
+        else:
+            scaled_low, scaled_high = typ_low, typ_high
+
         # 4. 저빈도 품목(ordered_weeks 절반 미만)은 요청문에 직접 언급되지 않으면 제외
         mentioned = _is_item_mentioned_in_request(item_name, request_text)
         if _is_infrequent_item(spec) and not mentioned:
             continue
 
-        # 1. 최근 4회 발주 수량 중앙값 (4회 미만이면 typical 하한)
+        # 1. 같은 입고 요일 최근 4회 발주 수량 중앙값 (4회 미만이면 typical 하한 × share 반올림)
         item_qtys: List[int] = []
         if len(recent_dates) >= 4 and not recent_hist.empty:
             for dt in recent_dates:
@@ -554,7 +631,10 @@ def decide_quantities(
         if len(item_qtys) >= 4:
             base_qty = int(round(float(statistics.median(item_qtys))))
         else:
-            base_qty = typ_low if typ_low is not None else 1
+            if typ_low is not None:
+                base_qty = max(1, int(round(typ_low * share))) if share < 0.9999 else typ_low
+            else:
+                base_qty = 1
 
         # 5. 요청문에 수량 직접 지정 여부 확인
         explicit_qty = _extract_requested_qty(item_name, request_text) if mentioned else None
@@ -565,13 +645,13 @@ def decide_quantities(
                 final_qty = min(final_qty, max_qty)
             final_qty = max(1, final_qty)
         else:
-            # 2 & 3. 수요 보정 적용 후 typical 범위 및 max_qty로 자르기
+            # 2 & 3. 수요 보정 적용 후 typical(share 환산) 범위 및 max_qty로 자르기
             item_adjust = adjust
             final_qty = base_qty + item_adjust
-            if typ_low is not None:
-                final_qty = max(final_qty, typ_low)
-            if typ_high is not None:
-                final_qty = min(final_qty, typ_high)
+            if scaled_low is not None:
+                final_qty = max(final_qty, scaled_low)
+            if scaled_high is not None:
+                final_qty = min(final_qty, scaled_high)
             if max_qty > 0:
                 final_qty = min(final_qty, max_qty)
             final_qty = max(1, final_qty)
@@ -590,6 +670,7 @@ def decide_quantities(
                 "adjust": item_adjust,
                 "final_qty": final_qty,
                 "qty": final_qty,
+                "share": round(share, 3),
                 "unit_price": price_val,
                 "cost": cost_val,
             }
@@ -744,7 +825,18 @@ def order_agent(req: dict) -> AgentResult:
 
     cfg = get_config()
     history_label = str(cfg.get("order_history_label") or "거래처 발주")
-    delivery_ko = weekday_ko(int(cfg.get("delivery_weekday", 3)))
+    raw_today = req.get("today")
+    if isinstance(raw_today, date):
+        cur_today = raw_today
+    elif isinstance(raw_today, str) and len(raw_today) >= 10:
+        cur_today = date.fromisoformat(raw_today[:10])
+    else:
+        cur_today = today_kst()
+
+    target_ord = next_order(today=cur_today, cfg=cfg)
+    delivery_ko = weekday_ko(int(target_ord["delivery_weekday"]))
+    cover_period = format_cover_period(target_ord)
+    share_val = compute_delivery_share(target_ord, sales_summary)
     catalog = get_order_catalog()
     liquor_df = get_liquor_orders()
     top_menus = get_top_menus(days=28, n=15).to_dict(orient="records")
@@ -755,7 +847,13 @@ def order_agent(req: dict) -> AgentResult:
     req_task = str(req.get("task") or "")
 
     # 1) 품목과 수량은 코드가 결정 (동일 입력 -> 동일 결과)
-    decided = decide_quantities(catalog, liquor_df, sales_summary, request_text=req_task)
+    decided = decide_quantities(
+        catalog,
+        liquor_df,
+        sales_summary,
+        request_text=req_task,
+        target_order=target_ord,
+    )
     if not decided:
         log("⚠️ order: 확정된 발주 품목이 0개 → 기본 발주표(폴백)로 대체")
         fb = order_fallback(req, "확정된 발주 품목 없음")
@@ -796,12 +894,12 @@ def order_agent(req: dict) -> AgentResult:
 
 [규칙]
 1. [확정 발주 수량표]에 있는 품목과 수량(final_qty), unit을 그대로 돌려주고, 각 품목의 reason에 최근 발주(base_qty)·추세 보정(adjust)·인기 메뉴 근거를 한 줄로 쓰세요.
-2. 발주는 내일 하루치가 아니라 다음 입고({delivery_ko}) 후 일주일 치입니다. summary와 reason에 '내일'이라는 단어를 절대 쓰지 말고, "다음 입고({delivery_ko}) 후 일주일 매출 흐름을 고려해 ..." 식으로 쓰세요.
+2. 발주는 내일 하루치가 아니라 '{cover_period}' 판매분입니다. summary와 reason에 '내일'이라는 단어를 절대 쓰지 말고, "{cover_period} 매출 흐름을 고려해 ..." 식으로 쓰세요.
 3. summary에 [추세 보정 근거]("{trend_note}")를 자연스럽게 포함하세요.
 4. 데이터에 없는 손님층·요일 특성·매장 특징을 절대 지어내지 마세요.
 5. 모든 설명과 reason은 한국어로 작성하세요.
 
-[입고 요일] {delivery_ko}요일
+[입고 요일] {delivery_ko}요일 ({cover_period})
 [추세 보정 근거] {trend_note}
 [확정 발주 수량표] {json.dumps(decided, ensure_ascii=False)}
 [최근 8회 {history_label} 평균] {avg_text}
@@ -817,8 +915,8 @@ def order_agent(req: dict) -> AgentResult:
 
     plan = parser.parse(ask_llm(prompt, temperature=0.1))
 
-    # 요약·이유에서 '내일' 표현이 남아 있으면 다음 입고 후 일주일 표현으로 치환
-    summary_text = re.sub(r"내일(?:의)?", f"다음 입고({delivery_ko}) 후 일주일", plan.summary or "").strip()
+    # 요약·이유에서 '내일' 표현이 남아 있으면 덮는 기간 표현으로 치환
+    summary_text = re.sub(r"내일(?:의)?", cover_period, plan.summary or "").strip()
 
     # LLM 응답에서 이유(reason)만 취하고 수량은 코드 확정값으로 강제 고정
     llm_by_item = {it.item: it for it in plan.items}
@@ -831,7 +929,7 @@ def order_agent(req: dict) -> AgentResult:
                 log(f"⚠️ order: {w_msg}")
                 warnings.append(w_msg)
                 adjusted_items.append(w_msg)
-            reason = re.sub(r"내일(?:의)?", f"다음 입고({delivery_ko}) 후 일주일", llm_it.reason or "").strip()
+            reason = re.sub(r"내일(?:의)?", cover_period, llm_it.reason or "").strip()
         else:
             adj_note = f", 추세 보정 {d['adjust']:+d}" if d["adjust"] else ""
             reason = f"최근 발주 기준 {d['base_qty']}{d['unit']}{adj_note} 반영"
@@ -861,6 +959,19 @@ def order_agent(req: dict) -> AgentResult:
     total_cost, price_excluded = _calc_total_cost(validated_items, catalog_map)
     cost_warning = _evaluate_cost_warning(total_cost, recent_weekly_avg)
 
+    target_order_meta = {
+        "order_weekday": target_ord["order_weekday"],
+        "order_time_label": target_ord["order_time_label"],
+        "delivery_weekday": target_ord["delivery_weekday"],
+        "next_delivery_weekday": target_ord["next_delivery_weekday"],
+        "order_date": str(target_ord["order_date"]),
+        "delivery_date": str(target_ord["delivery_date"]),
+        "cover_days": target_ord["cover_days"],
+        "orders_per_week": target_ord["orders_per_week"],
+        "share": round(share_val, 3),
+        "cover_period": cover_period,
+    }
+
     return AgentResult(
         agent="order",
         success=True,
@@ -872,6 +983,7 @@ def order_agent(req: dict) -> AgentResult:
             "recent_weekly_avg": recent_weekly_avg,
             "avg_basis": avg_basis,
             "last_order": last_order,
+            "target_order": target_order_meta,
             "trend": trend_pct,
             "trend_note": trend_note,
             "cost_warning": cost_warning,

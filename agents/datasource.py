@@ -180,37 +180,60 @@ def _demo_top_menus(days: int = 28, n: int = 15) -> pd.DataFrame:
 
 
 def _demo_liquor_orders() -> pd.DataFrame:
-    """demo/catalog.json의 typical·unit_price와 delivery_weekday를 기준으로 최근 8주 거래처 발주 예시를 생성한다."""
+    """demo/catalog.json의 주간 typical·unit_price와 orders(입고 요일별 share)로 최근 8주 발주 예시를 생성한다."""
+    from .store_config import normalize_orders, open_weekdays
+
     today = today_kst()
     cfg_path = _DEMO_DIR / "store_config.json"
     cat_path = _DEMO_DIR / "catalog.json"
 
-    delivery_wd = 1  # 기본 화요일
-    if cfg_path.exists():
-        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
-        delivery_wd = int(cfg.get("delivery_weekday", 1))
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8")) if cfg_path.exists() else {}
+    orders_cfg = normalize_orders(cfg)
+    deliv_wds = sorted({int(o["delivery_weekday"]) % 7 for o in orders_cfg})
+    ow_set = set(open_weekdays(mode="demo", cfg=cfg))
+
+    # 데모 일매출의 요일별 평균으로 각 입고 요일이 덮는 매출 비중(share) 계산
+    daily = _demo_daily()
+    wd_avg = daily.groupby(daily["date"].dt.weekday)["sales"].mean().to_dict() if not daily.empty else {}
+    week_total = sum(float(wd_avg.get(w, 0.0)) for w in ow_set)
+
+    share_by_wd: Dict[int, float] = {}
+    for dwd in deliv_wds:
+        if len(deliv_wds) <= 1:
+            share_by_wd[dwd] = 1.0
+        else:
+            cover_days = min((other - dwd) % 7 for other in deliv_wds if other != dwd)
+            cover_wds = [(dwd + i) % 7 for i in range(cover_days) if (dwd + i) % 7 in ow_set]
+            cover_sum = sum(float(wd_avg.get(w, 0.0)) for w in cover_wds)
+            share_by_wd[dwd] = (cover_sum / week_total) if (week_total > 0 and cover_sum > 0) else (len(cover_wds) / max(len(ow_set), 1))
 
     catalog = json.loads(cat_path.read_text(encoding="utf-8")) if cat_path.exists() else []
-    days_since_deliv = (today.weekday() - delivery_wd) % 7
-    last_deliv = today - timedelta(days=days_since_deliv)
-
     rows = []
-    for w in range(7, -1, -1):
-        d = pd.Timestamp(last_deliv - timedelta(weeks=w))
-        for idx, spec in enumerate(catalog):
-            # 절반 미만 빈도 품목(예: 한우 등심 4/15)은 매주 발주 내역에서는 제외
-            ow_nums = re.findall(r"\d+", str(spec.get("ordered_weeks", "15/15")))
-            if len(ow_nums) == 2 and int(ow_nums[0]) < int(ow_nums[1]) / 2:
-                continue
-            typ_nums = [int(x) for x in re.findall(r"\d+", str(spec.get("typical", "1")))]
-            mid = round(sum(typ_nums) / len(typ_nums)) if typ_nums else 1
-            qty = max(1, mid + (1 if (w + idx) % 5 == 0 else 0))
-            max_q = int(spec.get("max_qty", qty))
-            qty = min(qty, max_q)
-            price = int(spec.get("unit_price", 0))
-            rows.append({"date": d, "name": spec["item"], "quantity": qty, "amount": qty * price})
+    for dwd in deliv_wds:
+        days_since_deliv = (today.weekday() - dwd) % 7
+        last_deliv = today - timedelta(days=days_since_deliv)
+        share = share_by_wd[dwd]
 
-    return pd.DataFrame(rows, columns=["date", "name", "quantity", "amount"])
+        for w in range(7, -1, -1):
+            d = pd.Timestamp(last_deliv - timedelta(weeks=w))
+            for idx, spec in enumerate(catalog):
+                # 절반 미만 빈도 품목(예: 한우 등심 4/15)은 매주 발주 내역에서는 제외
+                ow_nums = re.findall(r"\d+", str(spec.get("ordered_weeks", "15/15")))
+                if len(ow_nums) == 2 and int(ow_nums[0]) < int(ow_nums[1]) / 2:
+                    continue
+                typ_nums = [int(x) for x in re.findall(r"\d+", str(spec.get("typical", "1")))]
+                mid = (sum(typ_nums) / len(typ_nums)) if typ_nums else 1.0
+                base = max(1, int(round(mid * share)))
+                # 소폭의 자연스러운 주차 변동(±1)
+                delta = 1 if (w + idx) % 5 == 0 else (-1 if (w + idx) % 7 == 0 and base > 1 else 0)
+                qty = max(1, base + delta)
+                max_q = int(spec.get("max_qty", qty))
+                qty = min(qty, max_q)
+                price = int(spec.get("unit_price", 0))
+                rows.append({"date": d, "name": spec["item"], "quantity": qty, "amount": qty * price})
+
+    df = pd.DataFrame(rows, columns=["date", "name", "quantity", "amount"])
+    return df.sort_values("date").reset_index(drop=True)
 
 
 # ------------------------------------------------------------------

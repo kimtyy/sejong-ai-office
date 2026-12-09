@@ -33,7 +33,7 @@ from agents.faults import FAULTS, any_fault_active
 from agents.image import image_agent, image_fallback
 from agents.order import STOCK_OPTIONS, apply_stock, build_final_order, format_order_sms
 from agents.registry import REGISTRY, run_agent
-from agents.store_config import get_config, next_order_info, open_weekdays
+from agents.store_config import get_config, next_order, next_order_info, open_weekdays, weekday_ko
 from agents.store_profile import get_store_name
 from agents.supervisor import AGENT_LABELS, run_office_stream
 from ui_style import (
@@ -511,6 +511,9 @@ if page == "home":
 
             tc_display = f"{tc:,}원" if tc is not None else "-"
 
+            target_ord = odata_raw.get("target_order") or next_order(today=today_kst(), cfg=store_cfg)
+            deliv_ko = weekday_ko(int(target_ord.get("delivery_weekday", 3)))
+
             stock_choices = {}
             with st.container(key="order_card"):
                 st.markdown(
@@ -521,6 +524,7 @@ if page == "home":
                 )
                 if odata_raw.get("trend_note"):
                     st.caption(f"📈 {_md_safe(odata_raw['trend_note'])}")
+                st.caption(f"다음 입고({deliv_ko})까지 재고가 어떤가요?")
 
                 for idx, it in enumerate(raw_order_items):
                     iname = str(it.get("item", ""))
@@ -539,7 +543,7 @@ if page == "home":
                         picked = st.segmented_control(
                             f"{iname} 재고",
                             options=list(STOCK_OPTIONS),
-                            default="그대로",
+                            default="보통",
                             key=wkey,
                             label_visibility="collapsed",
                         )
@@ -552,7 +556,7 @@ if page == "home":
                             key=wkey,
                             label_visibility="collapsed",
                         )
-                    stock_choices[iname] = picked or "그대로"
+                    stock_choices[iname] = picked or "보통"
 
                 extra_selected: List[dict] = []
                 with st.expander("➕ 가끔 주문하는 품목"):
@@ -658,7 +662,12 @@ if page == "home":
                     unsafe_allow_html=True,
                 )
 
-                sms_text = format_order_sms(final_order["final_items"], cfg=store_cfg, today=today_kst())
+                sms_text = format_order_sms(
+                    final_order["final_items"],
+                    cfg=store_cfg,
+                    today=today_kst(),
+                    target_order=target_ord,
+                )
                 st.caption(f"📲 {supplier_name} 발주 문자 (복사해서 보내세요)")
                 st.code(sms_text, language=None, wrap_lines=True)
 

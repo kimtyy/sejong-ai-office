@@ -47,40 +47,33 @@ def run_part_a() -> int:
     passed = 0
     total = 0
 
-    # 1. apply_stock 4가지 선택지 + 0 미만 불가 + max_qty 상한
+    # 1. apply_stock 3단계 선택지 (보통/넉넉함/거의 없음) + max_qty 상한
     def t_apply_stock():
         items = [
             {"item": "품목A", "unit": "박스", "final_qty": 3, "max_qty": 5, "unit_price": 10000},
             {"item": "품목B", "unit": "박스", "final_qty": 2, "max_qty": 5, "unit_price": 20000},
-            {"item": "품목C", "unit": "케그", "final_qty": 1, "max_qty": 3, "unit_price": 50000},
-            {"item": "품목D", "unit": "케그", "final_qty": 3, "max_qty": 3, "unit_price": 50000},
-            {"item": "품목E", "unit": "봉", "final_qty": 0, "max_qty": 4, "unit_price": 5000},
+            {"item": "품목C", "unit": "케그", "final_qty": 3, "max_qty": 3, "unit_price": 50000},
+            {"item": "품목D", "unit": "박스", "final_qty": 2, "max_qty": 5, "unit_price": 10000},
         ]
         res = apply_stock(
             items,
             {
-                "품목A": "그대로",
-                "품목B": "재고 충분",
-                "품목C": "재고 조금",
-                "품목D": "재고 없음",
-                "품목E": "재고 조금",
+                "품목A": "보통",
+                "품목B": "넉넉함",
+                "품목C": "거의 없음",
+                "품목D": "거의 없음",
             },
         )
         by_name = {r["item"]: r for r in res}
-        assert by_name["품목A"]["user_qty"] == 3 and by_name["품목A"]["stock_choice"] == "그대로"
-        assert by_name["품목B"]["user_qty"] == 0 and by_name["품목B"]["stock_choice"] == "재고 충분"
-        assert by_name["품목C"]["user_qty"] == 0 and by_name["품목C"]["stock_choice"] == "재고 조금"
+        assert by_name["품목A"]["user_qty"] == 3 and by_name["품목A"]["stock_choice"] == "보통"
+        assert by_name["품목B"]["user_qty"] == 0 and by_name["품목B"]["stock_choice"] == "넉넉함"
         # max_qty 상한(3) 준수
-        assert by_name["품목D"]["user_qty"] == 3 and by_name["품목D"]["stock_choice"] == "재고 없음"
-        # 0 미만 불가
-        assert by_name["품목E"]["user_qty"] == 0
-
-        # 재고 없음이 max_qty 미만일 때는 +1 정상 증가
-        res2 = apply_stock([{"item": "품목F", "unit": "박스", "final_qty": 2, "max_qty": 5, "unit_price": 10000}], {"품목F": "재고 없음"})
-        assert res2[0]["user_qty"] == 3, f"expected 3, got {res2[0]['user_qty']}"
+        assert by_name["품목C"]["user_qty"] == 3 and by_name["품목C"]["stock_choice"] == "거의 없음"
+        # max_qty 미만일 때 +1 정상 증가
+        assert by_name["품목D"]["user_qty"] == 3 and by_name["품목D"]["stock_choice"] == "거의 없음"
 
     total += 1
-    passed += _run_case("apply_stock (그대로/충분/조금/없음, 0 하한, max_qty 상한)", t_apply_stock)
+    passed += _run_case("apply_stock 3단계 (보통/넉넉함/거의 없음, max_qty 상한)", t_apply_stock)
 
     # 2. 12/9 실제 발주 재현
     def t_dec9_repro():
@@ -93,8 +86,8 @@ def run_part_a() -> int:
         stocked = apply_stock(
             k3_items,
             {
-                "테라 생맥주 20L": "재고 충분",
-                "카스 병맥주 500 (중)": "재고 충분",
+                "테라 생맥주 20L": "넉넉함",
+                "카스 병맥주 500 (중)": "넉넉함",
             },
         )
         extras = [
@@ -251,9 +244,9 @@ def run_part_b() -> int:
             total_cost=364100,
             trend_note="최근 5일 평균이 20일 평균보다 18.8% 낮아 참이슬 후레쉬 1박스 줄였어요. 나머지는 평소 최소 수량이라 그대로예요.",
         )
-        # 테라 생·카스 병 '재고 충분' 선택 + 가끔 품목 2개 체크 상태로 실행
-        at.session_state["stock_1_1"] = "재고 충분"
-        at.session_state["stock_1_3"] = "재고 충분"
+        # 테라 생·카스 병 '넉넉함' 선택 + 가끔 품목 2개 체크 상태로 실행
+        at.session_state["stock_1_1"] = "넉넉함"
+        at.session_state["stock_1_3"] = "넉넉함"
         at.session_state["extra_chk_1_0"] = True
         at.session_state["extra_chk_1_1"] = True
         at.run()
@@ -270,7 +263,7 @@ def run_part_b() -> int:
         md_all = "\n".join(m.value for m in at.markdown)
         assert "309,000원" in md_all, "recalculated final total 309,000원 not shown"
         assert "단가 미확인 1건" in md_all, "unpriced count not shown"
-        assert "테라 생맥주 20L 1 → 0 (재고 충분)" in md_all, "changed line not shown"
+        assert "테라 생맥주 20L 1 → 0 (재고 넉넉함)" in md_all, "changed line not shown"
 
     total += 1
     passed += _run_case("AppTest 설맥 모드: 재고 체크 + 가끔 품목 + 직접 추가 -> 최종 주문표·문자·CSV", t_app_seolmaek)
@@ -294,7 +287,7 @@ def run_part_b() -> int:
             total_cost=992500,
             trend_note="최근 5일 평균이 20일 평균 대비 +2.1%로 변동 폭이 작아 기본 수량을 유지했어요.",
         )
-        at.session_state["stock_2_1"] = "재고 조금"
+        at.session_state["stock_2_1"] = "거의 없음"
         at.session_state["extra_chk_2_0"] = True
         at.run()
         assert not at.exception, f"AppTest exception: {at.exception}"
@@ -305,11 +298,11 @@ def run_part_b() -> int:
         assert sms_blocks, f"Galbi SMS header missing: {code_blocks}"
         sms = sms_blocks[0]
         assert "돼지갈비(양념용 원육) kg 35" in sms
-        assert "소갈비살 kg 9" in sms
+        assert "소갈비살 kg 11" in sms
         assert "한우 등심 kg 1" in sms
 
     total += 1
-    passed += _run_case("AppTest 갈비집(데모) 모드: 재고 조금 + 한우 등심 추가 -> 거래처 발주 문자", t_app_galbi)
+    passed += _run_case("AppTest 갈비집(데모) 모드: 재고 거의 없음 + 한우 등심 추가 -> 거래처 발주 문자", t_app_galbi)
 
     print(f"\n6-L 로컬 앱 테스트 결과: PASS {passed} / FAIL {total - passed} (총 {total}건)")
     return 0 if passed == total else 1

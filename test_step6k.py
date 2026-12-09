@@ -70,11 +70,11 @@ def run_unit_tests() -> bool:
         assert (daily["date"].dt.weekday == 0).sum() == 0, "데모 일별 매출에 월요일이 포함됨"
         orders = get_liquor_orders()
         assert not orders.empty
-        assert set(orders["date"].dt.weekday.unique()) == {1}, (
-            f"발주 날짜 요일이 화요일(1)이 아님: {orders['date'].dt.weekday.unique()}"
+        assert set(orders["date"].dt.weekday.unique()) == {1, 3}, (
+            f"발주 날짜 요일이 화·목(1, 3)이 아님: {orders['date'].dt.weekday.unique()}"
         )
 
-    cases.append(("데모 get_daily 월요일 휴무 & get_liquor_orders 화요일(1)", _case_demo_data))
+    cases.append(("데모 get_daily 월요일 휴무 & get_liquor_orders 화·목(1,3)", _case_demo_data))
 
     # 5. 코드 전체에 '풍원'이 store_config.json·test 파일 외에 없는지 검사
     def _case_no_pungwon():

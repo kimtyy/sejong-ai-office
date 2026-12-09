@@ -6,9 +6,9 @@
   "lon": 127.3505,
   "closed_weekdays": [],
   "supplier": "풍원식품",
-  "order_weekday": 2,
-  "order_time_label": "밤",
-  "delivery_weekday": 3,
+  "orders": [
+    {"order_weekday": 2, "order_time_label": "밤", "delivery_weekday": 3}
+  ],
   "order_history_label": "풍원식품 주류 발주",
   "image_style": "Photorealistic photo of a cozy small neighborhood beer pub (hof) in a small town in Gyeonggi-do, South Korea. Korean-style interior: simple wooden tables, warm pendant lights, Korean draft beer in 500cc glass mugs. Korean pub food: Korean fried chicken (half fried, half yangnyeom), french fries, dried pollack with mayo dip. Evening atmosphere, inviting and warm.",
   "fallback_hashtags": ["가평맛집", "현리맛집", "설맥", "주말한잔", "동네호프"]

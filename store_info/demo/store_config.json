@@ -6,9 +6,10 @@
   "lon": 127.5105,
   "closed_weekdays": [0],
   "supplier": "데모축산",
-  "order_weekday": 6,
-  "order_time_label": "저녁",
-  "delivery_weekday": 1,
+  "orders": [
+    {"order_weekday": 6, "order_time_label": "저녁", "delivery_weekday": 1},
+    {"order_weekday": 2, "order_time_label": "저녁", "delivery_weekday": 3}
+  ],
   "order_history_label": "데모축산 정육·식자재 발주",
   "image_style": "Photorealistic photo of a Korean charcoal BBQ galbi restaurant in a small town in Gyeonggi-do, South Korea. Marinated pork galbi and beef short ribs grilling on a round charcoal grill at the table, lettuce and perilla leaf wraps, ssamjang, kimchi and side dishes (banchan), a bowl of cold naengmyeon. Warm, bustling family dinner atmosphere.",
   "fallback_hashtags": ["가평맛집", "가평갈비", "숯불갈비", "가족외식", "고기집"]

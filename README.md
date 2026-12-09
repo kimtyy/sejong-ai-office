@@ -107,3 +107,21 @@ streamlit run app.py
 1. GitHub 저장소를 Streamlit Community Cloud에 연결하고 메인 파일로 `app.py`를 지정합니다.
 2. **Settings → Secrets**에 `.streamlit/secrets.toml.example` 형식을 참고해 키와 설정(`OPENAI_API_KEY`, 선택적 `APP_PASSWORD`, `DATA_MODE` 등)을 입력합니다.
 3. 설정 우선순위는 `환경변수 → st.secrets → 기본값`입니다.
+
+---
+
+## 새 매장에 적용하는 방법
+
+코드를 고치지 않고 `store_info/` 아래 설정 파일 3개만 채우면 다른 업종·다른 매장에서도 바로 동작합니다.
+
+1. **`store_config.json`** — 상호, 업종, 좌표, 휴무일(`closed_weekdays`), 거래처(`supplier`), 발주 일정(`orders`), 포스터 스타일을 적습니다.
+   - `orders`는 **주 1회뿐 아니라 주 2·3회 발주도 여러 개** 넣을 수 있습니다 (요일: `0=월 ~ 6=일`).
+   ```json
+   "orders": [
+     {"order_weekday": 6, "order_time_label": "저녁", "delivery_weekday": 1},
+     {"order_weekday": 2, "order_time_label": "저녁", "delivery_weekday": 3}
+   ]
+   ```
+2. **`info.md`** — 매장 위치·영업시간·메뉴·가격·설명·정책을 적습니다. (손님 응대·홍보 콘텐츠 근거)
+3. **`catalog.json`** — 발주 가능 품목, 단위, 단가, `typical`, `max_qty`, `ordered_weeks`를 적습니다.
+   - **`typical`은 주간(1주일) 기준**으로 적습니다. 주 2·3회 발주 매장은 각 입고가 덮는 영업일 매출 비중(`share`)으로 자동 환산해 1회 발주 수량을 계산합니다. (`max_qty`는 1회 발주 상한)
