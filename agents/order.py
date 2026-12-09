@@ -224,15 +224,270 @@ def _recent_4w_weekly_sales_avg(daily: pd.DataFrame) -> Optional[float]:
     return float(tail["sales"].sum()) / weeks
 
 
-def _format_trend_note(trend_pct: Optional[float], adjust: int) -> str:
-    """5일선 대비 20일선 추세 보정 설명 문구를 생성한다."""
+def _short_unit(unit: str) -> str:
+    """단위 문자열에서 괄호 설명을 빼고 짧은 단위를 돌려준다. 예: '박스(30병)' -> '박스'."""
+    return str(unit or "").split("(")[0].strip()
+
+
+def _format_trend_note(
+    trend_pct: Optional[float],
+    adjust: int,
+    decided_items: Optional[List[dict]] = None,
+) -> str:
+    """5일선 대비 20일선 추세 보정 설명 문구를 실제로 바뀐 품목 기준으로 생성한다."""
     if trend_pct is None:
-        return "이동평균 데이터가 부족해 기본 수량을 유지했어요"
-    if adjust > 0:
-        return f"최근 5일 평균이 20일 평균보다 {abs(trend_pct):.1f}% 높아 1단계 늘렸어요"
+        return "이동평균 데이터가 부족해 기본 수량을 유지했어요."
+    if adjust == 0:
+        return f"최근 5일 평균이 20일 평균 대비 {trend_pct:+.1f}%로 변동 폭이 작아 기본 수량을 유지했어요."
+
     if adjust < 0:
-        return f"최근 5일 평균이 20일 평균보다 {abs(trend_pct):.1f}% 낮아 1단계 줄였어요"
-    return f"최근 5일 평균이 20일 평균 대비 {trend_pct:+.1f}%로 변동 폭이 작아 기본 수량을 유지했어요"
+        prefix = f"최근 5일 평균이 20일 평균보다 {abs(trend_pct):.1f}% 낮아 "
+        if decided_items is None:
+            return prefix + "1단계 줄였어요."
+        changed = [
+            d for d in decided_items
+            if int(d.get("final_qty", d.get("qty", 0))) < int(d.get("base_qty", d.get("final_qty", 0)))
+        ]
+        if not changed:
+            return prefix + "줄이려 했지만, 모든 품목이 평소 최소 수량이라 그대로예요."
+        parts = [
+            f"{d['item']} {int(d['base_qty']) - int(d.get('final_qty', d.get('qty', 0)))}{_short_unit(d.get('unit', ''))}"
+            for d in changed
+        ]
+        body = ", ".join(parts) + " 줄였어요."
+        if len(changed) < len(decided_items):
+            return prefix + body + " 나머지는 평소 최소 수량이라 그대로예요."
+        return prefix + body
+
+    prefix = f"최근 5일 평균이 20일 평균보다 {abs(trend_pct):.1f}% 높아 "
+    if decided_items is None:
+        return prefix + "1단계 늘렸어요."
+    changed = [
+        d for d in decided_items
+        if int(d.get("final_qty", d.get("qty", 0))) > int(d.get("base_qty", d.get("final_qty", 0)))
+    ]
+    if not changed:
+        return prefix + "늘리려 했지만, 모든 품목이 평소 최대 수량이라 그대로예요."
+    parts = [
+        f"{d['item']} {int(d.get('final_qty', d.get('qty', 0))) - int(d['base_qty'])}{_short_unit(d.get('unit', ''))}"
+        for d in changed
+    ]
+    body = ", ".join(parts) + " 늘렸어요."
+    if len(changed) < len(decided_items):
+        return prefix + body + " 나머지는 평소 최대 수량이라 그대로예요."
+    return prefix + body
+
+
+STOCK_OPTIONS: Tuple[str, ...] = ("그대로", "재고 충분", "재고 조금", "재고 없음")
+
+_STOCK_ALIASES: Dict[str, str] = {
+    "그대로": "그대로",
+    "재고 충분": "재고 충분",
+    "충분": "재고 충분",
+    "재고 조금": "재고 조금",
+    "조금": "재고 조금",
+    "재고 없음": "재고 없음",
+    "없음": "재고 없음",
+}
+
+
+def apply_stock(items: List[dict], choices: Dict[str, str]) -> List[dict]:
+    """사장님이 선택한 품목별 재고 상태에 따라 최종 발주 수량(user_qty)을 계산하는 순수 함수.
+
+    규칙:
+      - 그대로(기본): final_qty 유지
+      - 재고 충분: 0
+      - 재고 조금: max(0, final_qty - 1)
+      - 재고 없음: final_qty + 1 (max_qty > 0이면 max_qty 이하)
+    """
+    choices = choices or {}
+    out: List[dict] = []
+    for raw in items:
+        it = dict(raw)
+        name = str(it.get("item", ""))
+        base_final = int(it.get("final_qty", it.get("qty", 0)))
+        max_qty = int(it.get("max_qty") or 0)
+
+        raw_choice = str(choices.get(name, "그대로") or "그대로").strip()
+        choice = _STOCK_ALIASES.get(raw_choice, "그대로")
+
+        if choice == "재고 충분":
+            user_qty = 0
+        elif choice == "재고 조금":
+            user_qty = max(0, base_final - 1)
+        elif choice == "재고 없음":
+            user_qty = base_final + 1
+            if max_qty > 0:
+                user_qty = min(user_qty, max_qty)
+        else:
+            user_qty = base_final
+
+        unit_price = it.get("unit_price")
+        price_val = int(unit_price) if (unit_price is not None and int(unit_price) > 0) else None
+        it["final_qty"] = base_final
+        it["stock_choice"] = choice
+        it["user_qty"] = user_qty
+        it["user_cost"] = (user_qty * price_val) if price_val is not None else None
+        out.append(it)
+    return out
+
+
+def build_final_order(
+    stocked_items: List[dict],
+    extra_items: Optional[List[dict]] = None,
+    custom_items: Optional[List[dict]] = None,
+) -> Dict:
+    """재고 반영 품목 + 가끔 주문 품목 + 직접 추가 품목을 합쳐 최종 주문표와 비교 데이터를 만든다."""
+    final_items: List[dict] = []
+    changed_lines: List[str] = []
+    comparison_rows: List[dict] = []
+    total_cost = 0
+    unpriced_items: List[str] = []
+
+    for it in stocked_items:
+        name = str(it.get("item", ""))
+        unit = str(it.get("unit", ""))
+        app_qty = int(it.get("final_qty", it.get("qty", 0)))
+        user_qty = int(it.get("user_qty", app_qty))
+        choice = str(it.get("stock_choice", "그대로"))
+        unit_price = it.get("unit_price")
+        price_val = int(unit_price) if (unit_price is not None and int(unit_price) > 0) else None
+        cost_val = (user_qty * price_val) if price_val is not None else None
+
+        if user_qty != app_qty:
+            changed_lines.append(f"{name} {app_qty} → {user_qty} ({choice})")
+
+        comparison_rows.append(
+            {
+                "품목": name,
+                "앱 제안": app_qty,
+                "재고 선택": choice,
+                "최종": user_qty,
+                "단가": price_val if price_val is not None else "",
+                "금액": cost_val if cost_val is not None else "",
+            }
+        )
+
+        if user_qty > 0:
+            if cost_val is not None:
+                total_cost += cost_val
+            else:
+                unpriced_items.append(name)
+            final_items.append(
+                {
+                    "item": name,
+                    "unit": unit,
+                    "qty": user_qty,
+                    "unit_price": price_val,
+                    "cost": cost_val,
+                    "source": "제안",
+                }
+            )
+
+    for ext in extra_items or []:
+        qty = int(ext.get("qty", 0))
+        if qty <= 0:
+            continue
+        name = str(ext.get("item", "")).strip()
+        if not name:
+            continue
+        unit = str(ext.get("unit", ""))
+        unit_price = ext.get("unit_price")
+        price_val = int(unit_price) if (unit_price is not None and int(unit_price) > 0) else None
+        cost_val = (qty * price_val) if price_val is not None else None
+
+        changed_lines.append(f"{name} 0 → {qty} (가끔 품목 추가)")
+        comparison_rows.append(
+            {
+                "품목": name,
+                "앱 제안": 0,
+                "재고 선택": "가끔 품목 추가",
+                "최종": qty,
+                "단가": price_val if price_val is not None else "",
+                "금액": cost_val if cost_val is not None else "",
+            }
+        )
+        if cost_val is not None:
+            total_cost += cost_val
+        else:
+            unpriced_items.append(name)
+        final_items.append(
+            {
+                "item": name,
+                "unit": unit,
+                "qty": qty,
+                "unit_price": price_val,
+                "cost": cost_val,
+                "source": "가끔 품목",
+            }
+        )
+
+    for cus in custom_items or []:
+        qty = int(cus.get("qty", 0))
+        name = str(cus.get("item", "")).strip()
+        if qty <= 0 or not name:
+            continue
+        unit = str(cus.get("unit", "")).strip()
+        changed_lines.append(f"{name} 0 → {qty} (직접 추가)")
+        comparison_rows.append(
+            {
+                "품목": name,
+                "앱 제안": 0,
+                "재고 선택": "직접 추가",
+                "최종": qty,
+                "단가": "",
+                "금액": "",
+            }
+        )
+        unpriced_items.append(name)
+        final_items.append(
+            {
+                "item": name,
+                "unit": unit,
+                "qty": qty,
+                "unit_price": None,
+                "cost": None,
+                "source": "직접 추가",
+            }
+        )
+
+    return {
+        "final_items": final_items,
+        "changed_lines": changed_lines,
+        "comparison_rows": comparison_rows,
+        "total_cost": total_cost,
+        "unpriced_count": len(unpriced_items),
+        "unpriced_items": unpriced_items,
+    }
+
+
+def format_order_sms(
+    final_items: List[dict],
+    cfg: Optional[Dict] = None,
+    today: Optional[date] = None,
+) -> str:
+    """거래처에 보낼 발주 문자 형식을 생성한다."""
+    c = cfg or get_config()
+    cur = today or today_kst()
+    store_name = str(c.get("store_name") or "매장").strip()
+    supplier = str(c.get("supplier") or "거래처").strip()
+    order_wd = int(c.get("order_weekday", 2))
+    days_until = (order_wd - cur.weekday()) % 7
+    order_dt = cur + timedelta(days=days_until)
+    date_label = f"{order_dt.month}/{order_dt.day} {weekday_ko(order_wd)}"
+
+    lines = [f"[{store_name}] {supplier} 발주 ({date_label})"]
+    for it in final_items:
+        qty = int(it.get("qty", 0))
+        if qty <= 0:
+            continue
+        name = str(it.get("item", "")).strip()
+        u = _short_unit(it.get("unit", ""))
+        if u:
+            lines.append(f"{name} {u} {qty}")
+        else:
+            lines.append(f"{name} {qty}")
+    return "\n".join(lines)
 
 
 def decide_quantities(
@@ -329,6 +584,7 @@ def decide_quantities(
             {
                 "item": item_name,
                 "unit": unit,
+                "max_qty": max_qty,
                 "base_qty": base_qty,
                 "trend": trend_pct,
                 "adjust": item_adjust,
@@ -508,15 +764,28 @@ def order_agent(req: dict) -> AgentResult:
 
     trend_pct = decided[0].get("trend")
     first_adjust = decided[0].get("adjust", 0)
-    trend_note = _format_trend_note(trend_pct, first_adjust)
+    trend_note = _format_trend_note(trend_pct, first_adjust, decided)
 
-    # 저빈도 품목 중 제외된 목록 기록
+    # 저빈도 품목 중 제외된 목록 기록 (화면 '가끔 주문하는 품목'용 구조화 데이터 포함)
     decided_names = {d["item"] for d in decided}
     adjusted_items: List[str] = []
+    infrequent_items: List[dict] = []
     warnings: List[str] = []
     for spec in catalog:
         if _is_infrequent_item(spec) and spec["item"] not in decided_names:
             adjusted_items.append(f"제외: {spec['item']} (주문 빈도 절반 미만)")
+            typ_low, _ = _parse_typical_range(spec.get("typical"))
+            up = spec.get("unit_price")
+            infrequent_items.append(
+                {
+                    "item": str(spec["item"]),
+                    "unit": str(spec.get("unit") or ""),
+                    "typical_low": typ_low if typ_low is not None else 1,
+                    "max_qty": int(spec.get("max_qty", 0)),
+                    "unit_price": int(up) if (up is not None and up > 0) else None,
+                    "ordered_weeks": str(spec.get("ordered_weeks") or ""),
+                }
+            )
 
     from langchain_core.output_parsers import PydanticOutputParser
 
@@ -575,6 +844,7 @@ def order_agent(req: dict) -> AgentResult:
                 "trend": d["trend"],
                 "adjust": d["adjust"],
                 "final_qty": d["final_qty"],
+                "max_qty": d.get("max_qty", 0),
                 "unit": d["unit"],
                 "reason": reason,
             }
@@ -609,6 +879,7 @@ def order_agent(req: dict) -> AgentResult:
             "missing_frequent_items": missing_frequent,
             "adjusted_items": adjusted_items,
             "adjustments": adjusted_items,
+            "infrequent_items": infrequent_items,
             "warnings": warnings,
         },
         message="발주 제안 완료",
@@ -641,10 +912,23 @@ def order_fallback(req: dict, err: str) -> AgentResult:
 
     catalog_map = {c["item"]: c for c in catalog}
     items = []
+    infrequent_items = []
     for spec in catalog:
         # ordered_weeks가 전체 기간의 절반 미만이면 기본 발주표에서는 제외
         cnt, total = _parse_ordered_weeks(spec.get("ordered_weeks"))
         if cnt is not None and total and cnt < (total / 2):
+            typ_low, _ = _parse_typical_range(spec.get("typical"))
+            up = spec.get("unit_price")
+            infrequent_items.append(
+                {
+                    "item": str(spec["item"]),
+                    "unit": str(spec.get("unit") or ""),
+                    "typical_low": typ_low if typ_low is not None else 1,
+                    "max_qty": int(spec.get("max_qty", 0)),
+                    "unit_price": int(up) if (up is not None and up > 0) else None,
+                    "ordered_weeks": str(spec.get("ordered_weeks") or ""),
+                }
+            )
             continue
 
         max_qty = int(spec.get("max_qty", 0))
@@ -657,6 +941,8 @@ def order_fallback(req: dict, err: str) -> AgentResult:
             {
                 "item": spec["item"],
                 "qty": qty,
+                "final_qty": qty,
+                "max_qty": max_qty,
                 "unit": spec["unit"],
                 "reason": "평소 주문량(typical) 및 이평선 추세 반영 (규칙 기반)",
             }
@@ -683,6 +969,7 @@ def order_fallback(req: dict, err: str) -> AgentResult:
             "price_excluded_items": price_excluded,
             "adjusted_items": [],
             "adjustments": [],
+            "infrequent_items": infrequent_items,
         },
         message="규칙 기반 기본 발주표 제공 (폴백)",
         error=err,

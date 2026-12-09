@@ -31,6 +31,7 @@ from agents.datasource import (
 )
 from agents.faults import FAULTS, any_fault_active
 from agents.image import image_agent, image_fallback
+from agents.order import STOCK_OPTIONS, apply_stock, build_final_order, format_order_sms
 from agents.registry import REGISTRY, run_agent
 from agents.store_config import get_config, next_order_info, open_weekdays
 from agents.store_profile import get_store_name
@@ -57,7 +58,9 @@ apply_style()
 # 세로 포스터 카드 스타일 및 홍보 탭(segmented_control) 스타일 (ui_style.py 미수정)
 st.markdown(
     """<style>
-    .st-key-poster_v_card {
+    .st-key-poster_v_card,
+    .st-key-order_card,
+    .st-key-final_order_card {
         background: var(--card-white);
         border-radius: 16px;
         box-shadow: var(--shadow);
@@ -65,17 +68,75 @@ st.markdown(
         margin-bottom: 12px;
         border: 1px solid rgba(27, 42, 65, 0.06);
     }
-    .st-key-promo_card [data-baseweb="button-group"] button {
+    .st-key-promo_card [data-baseweb="button-group"] button,
+    .st-key-order_card [data-baseweb="button-group"] button {
         background-color: #FAF7F2 !important;
         color: #1B2A41 !important;
         border: 1px solid rgba(27, 42, 65, 0.14) !important;
         font-weight: 600 !important;
     }
     .st-key-promo_card [data-baseweb="button-group"] button[aria-pressed="true"],
-    .st-key-promo_card [data-baseweb="button-group"] button[kind="segmented_controlActive"] {
+    .st-key-promo_card [data-baseweb="button-group"] button[kind="segmented_controlActive"],
+    .st-key-order_card [data-baseweb="button-group"] button[aria-pressed="true"],
+    .st-key-order_card [data-baseweb="button-group"] button[kind="segmented_controlActive"] {
         background-color: #1B2A41 !important;
         color: #FFFFFF !important;
         border-color: #1B2A41 !important;
+    }
+    .st-key-order_card [data-baseweb="button-group"] button {
+        font-size: 12px !important;
+        padding: 4px 8px !important;
+        min-height: 32px !important;
+    }
+    .order-item-row {
+        display: flex;
+        justify-content: space-between;
+        align-items: baseline;
+        gap: 8px;
+        padding: 8px 0 4px 0;
+        border-top: 1px solid #F1ECE3;
+        font-size: 14px;
+    }
+    .order-item-row:first-of-type {
+        border-top: none;
+    }
+    .order-item-name {
+        font-weight: 600;
+        color: #1B2A41;
+        word-break: keep-all;
+    }
+    .order-item-unit {
+        font-size: 12px;
+        color: #6B7280;
+        font-weight: 400;
+    }
+    .order-item-qty {
+        font-weight: 700;
+        color: #B8892F;
+        white-space: nowrap;
+        font-size: 13px;
+    }
+    .order-changed-list {
+        list-style: none;
+        padding: 8px 12px;
+        margin: 8px 0;
+        background: #FAF7F2;
+        border-radius: 10px;
+        font-size: 13px;
+        color: #1B2A41;
+    }
+    .order-changed-list li {
+        padding: 2px 0;
+    }
+    @media (max-width: 640px) {
+        .st-key-order_card,
+        .st-key-final_order_card {
+            padding: 14px 12px;
+        }
+        .st-key-order_card [data-baseweb="button-group"] button {
+            font-size: 11px !important;
+            padding: 4px 6px !important;
+        }
     }
     </style>""",
     unsafe_allow_html=True,
@@ -385,6 +446,8 @@ if page == "home":
 
         if final_state:
             st.session_state["last_office_state"] = final_state
+            st.session_state["order_run_id"] = st.session_state.get("order_run_id", 0) + 1
+            st.session_state["custom_order_items"] = []
             st.session_state.pop("blog_full", None)
             st.session_state.pop("poster_v", None)
             st.session_state.pop("promo_tab", None)
@@ -407,10 +470,27 @@ if page == "home":
             summary_html = "<br>".join(_html_safe(ln) for ln in summary_text.splitlines() if ln.strip())
             render_section_card("요약", f'<div style="line-height:1.6;">{summary_html}</div>', tone="gold")
 
-        # ③ 📦 발주 카드
+        # ③ 📦 발주 제안 + 재고 체크 + 최종 주문표
         order_table = parts.get("order_table")
         order_meta = parts.get("order_meta")
         if order_table is not None and order_meta is not None:
+            run_id = st.session_state.get("order_run_id", 0)
+            odata_raw = (results.get("order") or {}).get("data") or {}
+            raw_order_items = (odata_raw.get("plan") or {}).get("items") or []
+            if not raw_order_items:
+                raw_order_items = [
+                    {
+                        "item": r["품목"],
+                        "unit": r["단위"],
+                        "qty": int(r["수량"]),
+                        "final_qty": int(r["수량"]),
+                        "unit_price": r.get("단가"),
+                        "max_qty": 0,
+                    }
+                    for r in order_table
+                ]
+            infrequent_items = odata_raw.get("infrequent_items") or []
+
             tc = order_meta.get("total_cost")
             avg = order_meta.get("recent_weekly_avg")
             sub_diff = ""
@@ -421,11 +501,6 @@ if page == "home":
                 else:
                     sub_diff = f'<div class="ao-card-sub">평소보다 ▼ {abs(pct)}% (최근 8회 평균 {avg:,}원)</div>'
 
-            li_html = "".join(
-                f'<li><span>{html.escape(str(r["품목"]))} {html.escape(str(r["단위"]))}</span>'
-                f'<span class="order-qty">×{html.escape(str(r["수량"]))}</span></li>'
-                for r in order_table
-            )
             last_order = order_meta.get("last_order")
             lo_html = ""
             if isinstance(last_order, dict) and last_order.get("items"):
@@ -435,16 +510,168 @@ if page == "home":
                 )
 
             tc_display = f"{tc:,}원" if tc is not None else "-"
-            body = (
-                f'<div class="ao-card-value">{tc_display}</div>'
-                f"{sub_diff}"
-                f'<ul class="order-list">{li_html}</ul>'
-                f"{lo_html}"
-            )
-            render_section_card("📦 발주 제안", body)
+
+            stock_choices = {}
+            with st.container(key="order_card"):
+                st.markdown(
+                    f'<div class="ao-card-title">📦 발주 제안 · 재고 체크</div>'
+                    f'<div class="ao-card-value">{tc_display}</div>'
+                    f"{sub_diff}{lo_html}",
+                    unsafe_allow_html=True,
+                )
+                if odata_raw.get("trend_note"):
+                    st.caption(f"📈 {_md_safe(odata_raw['trend_note'])}")
+
+                for idx, it in enumerate(raw_order_items):
+                    iname = str(it.get("item", ""))
+                    iunit = str(it.get("unit", ""))
+                    iqty = int(it.get("final_qty", it.get("qty", 0)))
+                    st.markdown(
+                        f'<div class="order-item-row">'
+                        f'<span class="order-item-name">{html.escape(iname)} '
+                        f'<span class="order-item-unit">{html.escape(iunit)}</span></span>'
+                        f'<span class="order-item-qty">제안 ×{iqty}</span>'
+                        f"</div>",
+                        unsafe_allow_html=True,
+                    )
+                    wkey = f"stock_{run_id}_{idx}"
+                    if hasattr(st, "segmented_control"):
+                        picked = st.segmented_control(
+                            f"{iname} 재고",
+                            options=list(STOCK_OPTIONS),
+                            default="그대로",
+                            key=wkey,
+                            label_visibility="collapsed",
+                        )
+                    else:
+                        picked = st.radio(
+                            f"{iname} 재고",
+                            options=list(STOCK_OPTIONS),
+                            index=0,
+                            horizontal=True,
+                            key=wkey,
+                            label_visibility="collapsed",
+                        )
+                    stock_choices[iname] = picked or "그대로"
+
+                extra_selected: List[dict] = []
+                with st.expander("➕ 가끔 주문하는 품목"):
+                    if infrequent_items:
+                        for idx, inf in enumerate(infrequent_items):
+                            ow = f" · {inf['ordered_weeks']}" if inf.get("ordered_weeks") else ""
+                            lbl = f"{inf['item']} ({inf['unit']}){ow}"
+                            chk = st.checkbox(lbl, key=f"extra_chk_{run_id}_{idx}")
+                            if chk:
+                                max_v = max(int(inf.get("max_qty") or 20), 1)
+                                def_v = min(max(int(inf.get("typical_low") or 1), 1), max_v)
+                                eqty = st.number_input(
+                                    f"{inf['item']} 수량",
+                                    min_value=1,
+                                    max_value=max_v,
+                                    value=def_v,
+                                    step=1,
+                                    key=f"extra_qty_{run_id}_{idx}",
+                                )
+                                extra_selected.append(
+                                    {
+                                        "item": inf["item"],
+                                        "unit": inf["unit"],
+                                        "qty": int(eqty),
+                                        "unit_price": inf.get("unit_price"),
+                                    }
+                                )
+                    else:
+                        st.caption("제외된 저빈도 품목이 없습니다.")
+
+                with st.expander("✏️ 직접 추가"):
+                    c_name, c_qty = st.columns([3, 1])
+                    new_item_name = c_name.text_input(
+                        "품목명",
+                        placeholder="예: 나모나키 메이슈 4L",
+                        key=f"custom_name_{run_id}",
+                        label_visibility="collapsed",
+                    )
+                    new_item_qty = c_qty.number_input(
+                        "수량",
+                        min_value=1,
+                        max_value=99,
+                        value=1,
+                        step=1,
+                        key=f"custom_qty_{run_id}",
+                        label_visibility="collapsed",
+                    )
+                    if st.button("목록에 추가", key=f"custom_add_{run_id}", width="stretch"):
+                        cleaned_name = new_item_name.strip()
+                        if cleaned_name:
+                            cur_custom = list(st.session_state.get("custom_order_items") or [])
+                            cur_custom.append({"item": cleaned_name, "qty": int(new_item_qty), "unit": ""})
+                            st.session_state["custom_order_items"] = cur_custom
+                            st.rerun()
+
+                    custom_items = list(st.session_state.get("custom_order_items") or [])
+                    if custom_items:
+                        for cidx, ci in enumerate(custom_items):
+                            rc1, rc2 = st.columns([4, 1])
+                            rc1.write(f"- {_md_safe(ci['item'])} ×{ci['qty']} *(단가 미확인)*")
+                            if rc2.button("삭제", key=f"custom_del_{run_id}_{cidx}"):
+                                custom_items.pop(cidx)
+                                st.session_state["custom_order_items"] = custom_items
+                                st.rerun()
 
             if order_meta.get("cost_warning"):
                 render_alert_card(f"⚠️ 총액 주의: {order_meta['cost_warning']}", is_fail=False)
+
+            # 최종 주문표 계산 및 렌더링
+            stocked_items = apply_stock(raw_order_items, stock_choices)
+            custom_items = list(st.session_state.get("custom_order_items") or [])
+            final_order = build_final_order(stocked_items, extra_selected, custom_items)
+
+            with st.container(key="final_order_card"):
+                final_tc = final_order["total_cost"]
+                unpriced_cnt = final_order["unpriced_count"]
+                unpriced_html = (
+                    f'<div class="ao-card-sub gold-text">단가 미확인 {unpriced_cnt}건은 총액에서 제외</div>'
+                    if unpriced_cnt > 0
+                    else ""
+                )
+                changed_html = ""
+                if final_order["changed_lines"]:
+                    c_lis = "".join(f"<li>• {_html_safe(line)}</li>" for line in final_order["changed_lines"])
+                    changed_html = f'<ul class="order-changed-list">{c_lis}</ul>'
+
+                if final_order["final_items"]:
+                    f_lis = "".join(
+                        f'<li><span>{html.escape(str(r["item"]))} {html.escape(str(r.get("unit", "")))}</span>'
+                        f'<span class="order-qty">×{r["qty"]}</span></li>'
+                        for r in final_order["final_items"]
+                    )
+                    final_list_html = f'<ul class="order-list">{f_lis}</ul>'
+                else:
+                    final_list_html = '<div class="ao-card-sub">주문할 품목이 없습니다.</div>'
+
+                st.markdown(
+                    f'<div class="ao-card-title">🧾 최종 주문표</div>'
+                    f'<div class="ao-card-value">{final_tc:,}원</div>'
+                    f"{unpriced_html}"
+                    f"{changed_html}"
+                    f"{final_list_html}",
+                    unsafe_allow_html=True,
+                )
+
+                sms_text = format_order_sms(final_order["final_items"], cfg=store_cfg, today=today_kst())
+                st.caption(f"📲 {supplier_name} 발주 문자 (복사해서 보내세요)")
+                st.code(sms_text, language=None, wrap_lines=True)
+
+                csv_df = pd.DataFrame(final_order["comparison_rows"])
+                csv_bytes = csv_df.to_csv(index=False).encode("utf-8-sig")
+                st.download_button(
+                    "⬇️ 발주 비교 CSV 내려받기",
+                    data=csv_bytes,
+                    file_name=f"order_compare_{today_kst().strftime('%Y%m%d')}.csv",
+                    mime="text/csv",
+                    width="stretch",
+                    key=f"dl_order_csv_{run_id}",
+                )
 
         # ④ 🖼️ 포스터 카드 (+ 저장 버튼)
         if "image" in results:
@@ -865,6 +1092,7 @@ elif page == "settings":
                 for k in (
                     "last_office_state",
                     "last_office_log",
+                    "custom_order_items",
                     "blog_full",
                     "poster_v",
                     "promo_tab",
