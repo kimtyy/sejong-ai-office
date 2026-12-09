@@ -14,4 +14,4 @@ python-dotenv
 openai
 psycopg[binary]
 tzdata
-# rebuild 2026-12-10
+# rebuild 2026-12-10-k2

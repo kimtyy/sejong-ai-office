@@ -620,6 +620,9 @@ if page == "home":
                     df_o = pd.DataFrame(oitems).rename(
                         columns={
                             "item": "품목",
+                            "base_qty": "기준",
+                            "adjust": "보정",
+                            "final_qty": "확정",
                             "qty": "수량",
                             "unit": "단위",
                             "unit_price": "단가",
@@ -627,7 +630,13 @@ if page == "home":
                             "reason": "이유",
                         }
                     )
-                    cols = [c for c in ["품목", "수량", "단위", "단가", "금액", "이유"] if c in df_o.columns]
+                    cols = [
+                        c
+                        for c in ["품목", "기준", "보정", "확정", "단위", "단가", "금액", "이유"]
+                        if c in df_o.columns
+                    ]
+                    if "확정" not in cols and "수량" in df_o.columns:
+                        cols.insert(1, "수량")
                     st.dataframe(df_o[cols], hide_index=True, width="stretch")
                 if odata.get("missing_frequent_items"):
                     st.caption(f"자주 주문 품목 누락 확인: {', '.join(odata['missing_frequent_items'])}")
