@@ -12,17 +12,10 @@ from pathlib import Path
 
 from .core import AgentResult, get_secret, has_api_key, now_kst
 from .faults import FAULTS
+from .store_config import get_config
 
 # 이미지 생성 모델명 (환경변수/st.secrets의 IMAGE_MODEL 우선 사용, 실패 시연 시 외부 변경 가능)
 IMAGE_MODEL = get_secret("IMAGE_MODEL", "gpt-image-2")
-
-# 한국 동네 수제맥주 호프집 분위기를 고정하기 위한 스타일 가이드
-STYLE_GUIDE = (
-    "Photorealistic photo of a cozy small neighborhood beer pub (hof) in a small town in Gyeonggi-do, South Korea. "
-    "Korean-style interior: simple wooden tables, warm pendant lights, Korean draft beer in 500cc glass mugs. "
-    "Korean pub food: Korean fried chicken (half fried, half yangnyeom), french fries, dried pollack (nogari) with mayo dip. "
-    "Evening atmosphere, inviting and warm."
-)
 
 # 이미지에 포함되지 않아야 할 요소 (부정 프롬프트)
 NEGATIVE = (
@@ -46,12 +39,15 @@ def image_agent(req: dict) -> AgentResult:
     size = _normalize_size(req.get("size"))
     is_vertical = size == "1024x1536"
 
+    # 매장 설정(store_config.json)의 image_style을 스타일 가이드로 사용
+    style_guide = str(get_config().get("image_style") or "").strip()
+
     # content 에이전트가 넘긴 장면 설명을 스타일 가이드 및 부정 프롬프트로 감싼다
     scene_prompt = (req.get("image_prompt") or "").strip()
     if scene_prompt:
-        final_prompt = f"{STYLE_GUIDE} Scene focus: {scene_prompt} {NEGATIVE}"
+        final_prompt = f"{style_guide} Scene focus: {scene_prompt} {NEGATIVE}".strip()
     else:
-        final_prompt = f"{STYLE_GUIDE} {NEGATIVE}"
+        final_prompt = f"{style_guide} {NEGATIVE}".strip()
 
     if is_vertical:
         final_prompt += (

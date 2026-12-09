@@ -1,0 +1,12 @@
+[
+  {"item": "돼지갈비(양념용 원육)", "unit": "kg", "max_qty": 60, "typical": "30~40", "unit_price": 13500, "ordered_weeks": "15/15"},
+  {"item": "소갈비살", "unit": "kg", "max_qty": 20, "typical": "8~12", "unit_price": 52000, "ordered_weeks": "15/15"},
+  {"item": "생삼겹살", "unit": "kg", "max_qty": 25, "typical": "10~15", "unit_price": 21000, "ordered_weeks": "14/15"},
+  {"item": "참숯", "unit": "박스(10kg)", "max_qty": 10, "typical": "4~6", "unit_price": 28000, "ordered_weeks": "15/15"},
+  {"item": "쌈채소 모둠", "unit": "박스(4kg)", "max_qty": 8, "typical": "3~4", "unit_price": 32000, "ordered_weeks": "15/15"},
+  {"item": "냉면 육수", "unit": "팩(10개)", "max_qty": 10, "typical": "2~4", "unit_price": 18000, "ordered_weeks": "12/15"},
+  {"item": "메밀면", "unit": "봉(10인분)", "max_qty": 10, "typical": "2~4", "unit_price": 15000, "ordered_weeks": "12/15"},
+  {"item": "참이슬", "unit": "박스(20병)", "max_qty": 10, "typical": "3~5", "unit_price": 33000, "ordered_weeks": "15/15"},
+  {"item": "카스병500", "unit": "박스(20병)", "max_qty": 6, "typical": "1~2", "unit_price": 42000, "ordered_weeks": "13/15"},
+  {"item": "한우 등심", "unit": "kg", "max_qty": 5, "typical": "1", "unit_price": 98000, "ordered_weeks": "4/15"}
+]

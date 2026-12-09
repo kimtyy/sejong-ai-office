@@ -55,10 +55,22 @@
 
 이 서비스는 **두 가지 데이터 모드**를 동일한 스키마(`agents/datasource.py`, `agents/store_profile.py`)로 지원합니다.
 
-- **🟡 데모 모드 (`DATA_MODE=demo`, 기본값)**: DB나 실제 매장 정보 없이도 시뮬레이션 매출 데이터와 `store_info/demo_*` 파일로 즉시 실행·체험할 수 있습니다.
-- **🟢 매장 모드 (`DATA_MODE=store`)**: 읽기 전용 DB 계정과 view(`ai_office.*`)에서 실제 매장 매출·매입·이벤트·인기 메뉴·주류 발주 영수증을 조회합니다. DB 연결 실패 시 자동으로 `demo(대체)` 모드로 전환하며 상단에 경고를 표시합니다.
+- **🟡 데모 모드 (`DATA_MODE=demo`, 기본값)**: DB나 실제 매장 정보 없이도 가상 갈비집(**한마당 숯불갈비**)의 시뮬레이션 데이터와 `store_info/demo/` 파일 3개로 즉시 실행·체험할 수 있습니다.
+- **🟢 매장 모드 (`DATA_MODE=store`)**: 읽기 전용 DB 계정과 view(`ai_office.*`)에서 실제 매장 매출·매입·이벤트·인기 메뉴·거래처 발주 내역을 조회합니다. 앱 내 `⚙️ 설정` 화면에서 실제 매장 ↔ 데모 매장(갈비집)을 바로 전환해 볼 수 있으며, DB 연결 실패 시 자동으로 `demo(대체)` 모드로 전환하고 상단에 경고를 표시합니다.
 
-> **보안 안내**: 실제 매장 데이터(`store_info/store_*`), API 키(`.env`, `.streamlit/secrets.toml`), DB 접속 주소는 이 저장소에 포함되어 있지 않습니다.
+> **보안 안내**: 거래처 발주 단가(`store_info/store_catalog.json`), API 키(`.env`, `.streamlit/secrets.toml`), DB 접속 주소는 이 저장소에 포함되어 있지 않습니다.
+
+---
+
+## 새 매장에 적용하는 방법 (파일 3개만 교체)
+
+이 프로그램은 매장 고유 설정을 코드에서 완전히 분리했습니다. 다른 업종·다른 매장에 적용할 때는 아래 순서대로 3개 파일만 채우면 됩니다.
+
+1. **`store_info/store_config.json`**: 상호, 업종(`business_type`), 지역 태그(`region_tags`), 위·경도(`lat`, `lon`), 휴무 요일(`closed_weekdays`), 거래처명(`supplier`), 발주 요일·입고 요일(`order_weekday`, `delivery_weekday`), 포스터 스타일(`image_style`) 입력
+2. **`store_info/store_info.md`**: 매장 정보, 메뉴·가격·메뉴 설명, 이벤트/정책 작성 (공개 정보이므로 GitHub 파일로 관리 가능)
+3. **`store_info/store_catalog.json`**: 발주 가능 품목, 단위(`unit`), 평소 수량(`typical`), 최대 수량(`max_qty`), 단가(`unit_price`), 주문 빈도(`ordered_weeks`) 작성 (비공개: `.gitignore` 제외, 클라우드는 Secrets `STORE_CATALOG_JSON` 사용)
+4. *(선택)* DB 판매 내역이 있다면 `python make_store_draft.py`로 최근 90일 판매 메뉴 기반 `store_info.md`·`store_catalog.json` 초안 자동 생성
+5. `.env` 또는 Streamlit Secrets에 `DATA_MODE=store`와 읽기 전용 `DATABASE_URL` 설정
 
 ---
 

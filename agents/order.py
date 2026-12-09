@@ -14,10 +14,11 @@ from typing import Dict, List, Optional, Tuple
 import pandas as pd
 from pydantic import BaseModel, Field
 
-from .core import LAT, LON, AgentResult, ask_llm, log, today_kst
+from .core import AgentResult, ask_llm, log, today_kst
 from .datasource import get_events, get_liquor_orders, get_purchases, get_top_menus
 from .faults import FAULTS
 from .sales import sales_stats
+from .store_config import get_config
 from .store_profile import get_order_catalog
 
 
@@ -38,15 +39,18 @@ class OrderPlan(BaseModel):
 
 
 def get_weather(days: int = 4) -> List[dict]:
-    """Open-Meteo 무료 API(키 불필요)로 가평 날씨 예보를 가져온다."""
+    """Open-Meteo 무료 API(키 불필요)로 매장 위치의 날씨 예보를 가져온다."""
     if FAULTS.get("weather"):
         raise ConnectionError("시연용 고장")
 
     import requests
 
+    cfg = get_config()
+    lat = cfg.get("lat", 37.5665)
+    lon = cfg.get("lon", 126.9780)
     url = (
         "https://api.open-meteo.com/v1/forecast"
-        f"?latitude={LAT}&longitude={LON}&daily=temperature_2m_max,temperature_2m_min,"
+        f"?latitude={lat}&longitude={lon}&daily=temperature_2m_max,temperature_2m_min,"
         "precipitation_probability_max&timezone=Asia%2FSeoul&forecast_days=" + str(days)
     )
     r = requests.get(url, timeout=8)
@@ -291,6 +295,8 @@ def order_agent(req: dict) -> AgentResult:
         weather, weather_source = seasonal_weather_guess(), "평년 기온(날씨 API 실패로 대체)"
 
     stats = sales_stats()
+    cfg = get_config()
+    history_label = str(cfg.get("order_history_label") or "거래처 발주")
     catalog = get_order_catalog()
     top_menus = get_top_menus(days=28, n=15).to_dict(orient="records")
     events = _serialize_events()
@@ -308,13 +314,13 @@ def order_agent(req: dict) -> AgentResult:
 2. 각 품목은 catalog의 typical(평소 주문량)과 [최근 발주 2회 내역]을 기준으로 삼고, 지난 발주와 비교해 수량을 늘리거나 줄인 이유(요일별 평균매출, 이평선 신호, 전주 대비 증감률, 매장 이벤트, 날씨, 인기 메뉴 등)를 reason에 구체적으로 쓰세요.
 3. 절반 이상 주문한 자주 주문 품목([자주 주문 기본 품목])은 데이터상 줄일 이유가 없으면 typical 수량으로 기본 포함하세요. 만약 자주 주문 품목을 빼는 경우에는 summary나 근거에 그 이유를 명확히 적으세요.
 4. ordered_weeks가 전체 기간(15주)의 절반 미만인 품목은 기본 포함하지 마세요. 재고가 떨어질 명확한 데이터 근거가 있을 때만 포함하세요.
-5. 발주 총액이 [최근 8회 주류 발주 평균]과 비슷하도록 수량을 조정하세요. 평균을 크게 넘길 경우 그 이유를 reason에 명확히 쓰세요.
+5. 발주 총액이 [최근 8회 {history_label} 평균]과 비슷하도록 수량을 조정하세요. 평균을 크게 넘길 경우 그 이유를 reason에 명확히 쓰세요.
 6. 데이터에 없는 손님층·요일 특성·매장 특징을 절대 지어내지 마세요.
 7. 모든 설명과 reason은 한국어로 작성하세요.
 
 [발주 가능 품목 목록] {json.dumps(catalog, ensure_ascii=False)}
 [자주 주문 기본 품목 (절반 이상 주문)] {json.dumps(frequent_items, ensure_ascii=False)}
-[최근 8회 주류 발주 평균] {avg_text}
+[최근 8회 {history_label} 평균] {avg_text}
 [최근 발주 2회 내역] {json.dumps(recent_two_orders, ensure_ascii=False)}
 [요청] {req.get('task', '')}
 [날씨({weather_source})] {json.dumps(weather, ensure_ascii=False)}

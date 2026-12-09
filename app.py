@@ -27,10 +27,12 @@ from agents.datasource import (
     get_events,
     get_liquor_orders,
     get_purchases,
+    set_mode_override,
 )
 from agents.faults import FAULTS, any_fault_active
 from agents.image import image_agent, image_fallback
 from agents.registry import REGISTRY, run_agent
+from agents.store_config import get_config, next_order_info, open_weekdays
 from agents.store_profile import get_store_name
 from agents.supervisor import AGENT_LABELS, run_office_stream
 from ui_style import (
@@ -117,9 +119,9 @@ _check_password()
 # 2. 데이터 캐시 로더 (AI 호출 없이 데이터만, 10분 캐시)
 # ------------------------------------------------------------------
 @st.cache_data(ttl=600)
-def load_dashboard_data(db_fault: bool) -> dict:
+def load_dashboard_data(db_fault: bool, store_choice: str) -> dict:
     """KPI 카드와 매출 차트에 필요한 데이터를 한 번에 로드해 10분간 캐시한다."""
-    _ = db_fault
+    _ = (db_fault, store_choice)
     daily = get_daily()
     purchases = get_purchases()
     events = get_events()
@@ -147,8 +149,9 @@ def _compute_kpi_summary(daily: pd.DataFrame, purchases: pd.DataFrame, liquor: p
 
     if not daily.empty:
         df = daily.sort_values("date").reset_index(drop=True)
-        last7 = df.tail(6)
-        prev7 = df.iloc[-12:-6]
+        open_days = max(len(open_weekdays()), 1)
+        last7 = df.tail(open_days)
+        prev7 = df.iloc[-(open_days * 2):-open_days]
         s_last = float(last7["sales"].sum())
         s_prev = float(prev7["sales"].sum()) if len(prev7) > 0 else 0.0
         out["week_sales_man"] = s_last / 10000.0
@@ -176,9 +179,7 @@ def _compute_kpi_summary(daily: pd.DataFrame, purchases: pd.DataFrame, liquor: p
         if c30 is not None and c60 is not None:
             out["cost_diff_pp"] = round(c30 - c60, 1)
 
-    today = today_kst()
-    days_to_thu = (3 - today.weekday()) % 7
-    out["next_order_label"] = "목 D-day" if days_to_thu == 0 else f"목 D-{days_to_thu}"
+    out["next_order_label"] = next_order_info(today_kst())["label"]
 
     if not liquor.empty:
         by_date = liquor.groupby("date")["amount"].sum().sort_index()
@@ -222,13 +223,14 @@ def _render_header(
     show_fault_badge: bool = True,
     compact_title: Optional[str] = None,
 ) -> None:
-    """상단 헤더를 렌더링한다. compact_title이 있으면 서브페이지용 한 줄 작은 헤더(18px)로 표시."""
+    """상단 헤더를 렌더링한다. 매장 이름이 포함된 모드 배지를 표시한다."""
+    safe_store = html.escape(store_name)
     if active_mode == "store":
-        badge_html = '<span class="mode-badge">🟢 매장 데이터</span>'
+        badge_html = f'<span class="mode-badge">🟢 {safe_store}</span>'
     elif active_mode == "demo":
-        badge_html = '<span class="mode-badge warn">🟡 데모 데이터</span>'
+        badge_html = f'<span class="mode-badge warn">🟡 {safe_store}</span>'
     else:
-        badge_html = '<span class="mode-badge fail">🔴 DB 실패 · 데모</span>'
+        badge_html = f'<span class="mode-badge fail">🔴 DB 실패 · {safe_store}</span>'
 
     fault_badge = (
         '<span class="mode-badge warn">🧪 실패 시연</span>'
@@ -248,21 +250,33 @@ def _render_header(
         st.markdown(
             f'<div class="app-header">'
             f'<div><div class="app-title">🍺 사장님 AI 비서실</div>'
-            f'<div class="app-store">{html.escape(store_name)}</div></div>'
+            f'<div class="app-store">{safe_store}</div></div>'
             f'<div class="header-badges">{badge_html}{fault_badge}</div>'
             f"</div>",
             unsafe_allow_html=True,
         )
 
 
+# 매장 선택 상태 초기화 및 매 실행마다 모드 오버라이드 동기화
+has_db_url = bool(get_secret("DATABASE_URL"))
+if "store_choice" not in st.session_state:
+    default_mode = "store" if (has_db_url and get_secret("DATA_MODE").lower() != "demo") else "demo"
+    st.session_state["store_choice"] = default_mode
+if not has_db_url:
+    st.session_state["store_choice"] = "demo"
+
+set_mode_override(st.session_state["store_choice"])
+
 # 데이터 로드
-bundle = load_dashboard_data(FAULTS["db"])
+bundle = load_dashboard_data(FAULTS["db"], st.session_state["store_choice"])
 daily_df: pd.DataFrame = bundle["daily"]
 purchases_df: pd.DataFrame = bundle["purchases"]
 events_df: pd.DataFrame = bundle["events"]
 liquor_df: pd.DataFrame = bundle["liquor"]
 active_mode: str = bundle["mode"]
+store_cfg = get_config()
 store_name = get_store_name()
+supplier_name = str(store_cfg.get("supplier") or "거래처")
 page = st.session_state["page"]
 
 
@@ -310,7 +324,7 @@ if page == "home":
 
     # 빠른 요청 2×2
     quick_buttons = [
-        ("📦 발주 준비", "내일 풍원식품 발주 준비해줘"),
+        ("📦 발주 준비", f"내일 {supplier_name} 발주 준비해줘"),
         ("🎉 주말 준비", "이번 주말 장사 준비 좀 해줘"),
         ("🖼️ 포스터", "이번 주 홍보 포스터 만들어줘"),
         ("📈 매출 점검", "매출 어때?"),
@@ -445,7 +459,7 @@ if page == "home":
                         st.download_button(
                             "⬇️ 포스터 저장",
                             data=img_path.read_bytes(),
-                            file_name=f"seolmaek_poster_{today_kst().strftime('%Y%m%d')}.png",
+                            file_name=f"poster_{today_kst().strftime('%Y%m%d')}.png",
                             mime="image/png",
                             width="stretch",
                         )
@@ -480,7 +494,7 @@ if page == "home":
                             st.download_button(
                                 "⬇️ 세로 포스터 저장",
                                 data=pv_path.read_bytes(),
-                                file_name=f"seolmaek_poster_vertical_{today_kst().strftime('%Y%m%d')}.png",
+                                file_name=f"poster_vertical_{today_kst().strftime('%Y%m%d')}.png",
                                 mime="image/png",
                                 width="stretch",
                                 key="dl_poster_v",
@@ -818,9 +832,50 @@ elif page == "sales":
 elif page == "settings":
     _render_header(store_name, active_mode, show_fault_badge=False, compact_title="⚙️ 설정")
 
+    # 매장 선택 (설맥 실제 데이터 ↔ 한마당 숯불갈비 데모)
+    with st.container(key="settings_info"):
+        st.markdown('<div class="ao-card-title">🏪 매장 선택</div>', unsafe_allow_html=True)
+        store_opt_real = "설맥 가평현리점 (실제 데이터)"
+        store_opt_demo = "한마당 숯불갈비 (데모)"
+        if has_db_url:
+            cur_idx = 0 if st.session_state["store_choice"] == "store" else 1
+            picked_label = st.radio(
+                "매장 선택",
+                [store_opt_real, store_opt_demo],
+                index=cur_idx,
+                key="store_choice_radio",
+                label_visibility="collapsed",
+            )
+            new_mode = "store" if picked_label == store_opt_real else "demo"
+            if new_mode != st.session_state["store_choice"]:
+                st.session_state["store_choice"] = new_mode
+                set_mode_override(new_mode)
+                st.cache_data.clear()
+                for k in (
+                    "last_office_state",
+                    "last_office_log",
+                    "blog_full",
+                    "poster_v",
+                    "promo_tab",
+                    "last_customer_q",
+                    "last_customer_res",
+                ):
+                    st.session_state.pop(k, None)
+                st.session_state["page"] = "home"
+                st.rerun()
+        else:
+            st.caption("실제 매장 DB(DATABASE_URL)가 없어 데모 매장만 선택할 수 있습니다.")
+            st.radio(
+                "매장 선택",
+                [store_opt_demo],
+                index=0,
+                disabled=True,
+                label_visibility="collapsed",
+            )
+
     mode_desc = {
         "store": "매장닥터 Supabase DB (읽기 전용 view 연결)",
-        "demo": "데모 시뮬레이션 데이터",
+        "demo": "데모 매장(한마당 숯불갈비) 시뮬레이션 데이터",
         "demo(대체)": "매장 DB 연결 실패로 데모 데이터 자동 대체 중",
     }.get(active_mode, active_mode)
     render_section_card(
@@ -855,12 +910,13 @@ elif page == "settings":
     )
     render_section_card("전문 에이전트 목록", f'<ul class="order-list">{agent_lines}</ul>')
 
+    history_label = html.escape(str(store_cfg.get("order_history_label") or "거래처 발주"))
     render_section_card(
         "버전 및 데이터 기준",
         '<div style="font-size:13px;line-height:1.65;color:#6B7280;">'
         "• 사장님 AI 비서실 v1.0 (Supervisor + LangGraph 멀티에이전트)<br>"
         "• 순매출 기준: 부가세 제외 일별 매출 / 원가율: 달력 기준 최근 30일 재료비 ÷ 순매출<br>"
-        "• 주류 발주 평균: 풍원식품 영수증 품목 최근 8회 평균 (부가세 포함, 보증금 제외)"
+        f"• 발주 비교 기준: {history_label} 최근 8회 평균 (부가세 포함, 보증금 제외)"
         "</div>",
     )
 

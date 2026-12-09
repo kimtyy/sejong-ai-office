@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 
 from .core import AgentResult, ask_llm, today_kst
 from .datasource import get_top_menus
+from .store_config import get_config
 from .store_profile import get_store_info, get_store_name
 
 
@@ -256,22 +257,26 @@ def content_agent(req: dict) -> AgentResult:
 
 
 def content_fallback(req: dict, err: str) -> AgentResult:
-    """LLM 호출 실패 시 매장 특성을 과장하지 않는 중립적인 기본 한국어 템플릿을 반환한다."""
+    """LLM 호출 실패 시 매장 설정(store_config)을 반영한 중립적인 기본 한국어 템플릿을 반환한다."""
     store_name = get_store_name()
+    cfg = get_config()
+    biz_type = str(cfg.get("business_type") or "매장")
+    raw_tags = cfg.get("fallback_hashtags") or cfg.get("region_tags") or ["동네맛집", "주말외식"]
+    hashtags = " ".join(f"#{str(t).lstrip('#')}" for t in raw_tags[:5])
     data = {
         "instagram": (
-            f"🍻 이번 주말도 {store_name}에서 편안한 시간 보내세요!\n"
-            "시원한 술과 정성껏 준비한 안주가 기다리고 있습니다.\n"
-            "#가평맛집 #현리맛집 #설맥 #주말한잔 #동네호프"
+            f"✨ 이번 주말도 {store_name}에서 편안한 시간 보내세요!\n"
+            f"정성껏 준비한 대표 메뉴가 기다리고 있습니다.\n"
+            f"{hashtags}"
         ),
-        "blog_title": f"{store_name}, 이번 주말 편안하게 한잔 어떠세요?",
-        "blog_intro": f"가평 현리에 위치한 {store_name}입니다. 지인들과 부담 없이 들러 시원한 한잔과 안주를 즐겨보세요.",
+        "blog_title": f"{store_name}, 이번 주말 편안하게 방문해 보세요!",
+        "blog_intro": f"소중한 분들과 함께하기 좋은 {biz_type}, {store_name}입니다. 정성껏 준비한 대표 메뉴를 편하게 즐겨보세요.",
         "shorts_script": [
-            "(매장 내부 따뜻한 조명 장면) 이번 주말, 가볍게 한잔 생각날 때?",
-            "(대표 메뉴와 시원한 잔 클로즈업) 정성껏 준비한 안주와 시원한 한잔",
+            "(매장 내부 따뜻한 조명 장면) 이번 주말, 기분 좋은 한 끼 생각날 때?",
+            "(대표 메뉴 클로즈업) 정성껏 준비한 대표 메뉴",
             f"(테이블 전경) {store_name}에서 만나요!",
         ],
-        "image_prompt": "warm evening table with cold draft beer glasses and Korean pub side dishes in a cozy neighborhood pub",
+        "image_prompt": "warm evening dining table with signature Korean dishes in a cozy neighborhood restaurant",
         "warnings": [],
         "featured_menus": [],
     }
@@ -357,20 +362,24 @@ def blog_full_agent(req: dict) -> AgentResult:
     blog_title = (req.get("blog_title") or "").strip()
     blog_intro = (req.get("blog_intro") or "").strip()
     featured = req.get("featured_menus") or []
+    cfg = get_config()
+    region_tags = cfg.get("region_tags") or []
+    region_tag_hint = ", ".join(region_tags) if region_tags else "지역맛집, 동네맛집"
+    biz_type = str(cfg.get("business_type") or "매장")
 
-    prompt = f"""당신은 소상공인 매장의 네이버 블로그 글을 대신 써 주는 마케터입니다.
+    prompt = f"""당신은 소상공인 {biz_type}의 네이버 블로그 글을 대신 써 주는 마케터입니다.
 아래 [블로그 제목]과 [도입부]를 그대로 이어받아 본문을 완성하세요.
 
 [작성 규칙]
 1. 모두 한국어로, 사장님이 직접 쓴 것처럼 친근한 존댓말로 쓰세요. 5~6문단, 각 문단 2~4문장.
-2. 1문단은 [도입부]를 다듬어 그대로 시작합니다. 중간 문단은 [강조 메뉴]를 중심으로 메뉴 하나당 한 문단씩 맛·어울리는 술·함께 오기 좋은 자리를 소개합니다. 메뉴 설명은 [매장 정보]에 적힌 내용만 쓰고, 설명이 없는 메뉴는 '최근 많이 찾으시는 메뉴'처럼 사실만 쓰세요. 매장 메뉴에 없는 음료·음식을 곁들임으로 추천하지 마세요.
+2. 1문단은 [도입부]를 다듬어 그대로 시작합니다. 중간 문단은 [강조 메뉴]를 중심으로 메뉴 하나당 한 문단씩 맛·어울리는 곁들임·함께 오기 좋은 자리를 소개합니다. 메뉴 설명은 [매장 정보]에 적힌 내용만 쓰고, 설명이 없는 메뉴는 '최근 많이 찾으시는 메뉴'처럼 사실만 쓰세요. 매장 메뉴에 없는 음료·음식을 곁들임으로 추천하지 마세요.
 3. 마지막 문단은 '방문 정보'입니다. [매장 정보]에 적힌 주소·영업시간·주차·예약 방법·전화번호를 **적힌 그대로** 정리하세요. 매장 정보에 없는 항목은 쓰지 마세요. 주소·영업시간·주차·예약·전화번호는 마지막 '방문 정보' 문단에서만 한 번 쓰고, 앞 문단에는 쓰지 마세요.
 4. 현재는 {season}({today.month}월)입니다. 다른 계절 표현을 쓰지 마세요. 계절 분위기는 매장·날씨·조명 같은 분위기에만 쓰고 메뉴 자체의 성질을 바꾸지 마세요.
 5. 메뉴 앞 온도 수식어는 메뉴 성질과 맞을 때만 쓰세요. 빙수·냉면·생맥주·하이볼에 '따뜻한'을 붙이지 마세요.
 6. 메뉴 이름·가격은 [매장 정보]와 [최근 4주 인기 메뉴]에 적힌 그대로만 쓰세요. 없는 메뉴·가격·할인·이벤트를 지어내지 마세요.
 7. [매장 정보]의 표현을 바꾸지 마세요. '예약 가능'을 '예약 필수'로 바꾸는 등 조건을 강하게 만들지 마세요.
-8. 과장 광고("최고", "1등", "가평 최고의") 없이, 손님층·매장 특성도 매장 정보에 있는 것만 쓰세요.
-9. tags에는 한국어 태그 5~8개를 '#' 없이 넣으세요. 지역(가평맛집, 현리맛집, 가평술집 등)·실제 메뉴 이름·방문 상황(회식장소, 단체모임 등) 중심으로 쓰고, 매장 성격과 다른 업종(카페, 디저트카페, 레스토랑, 이자카야 등)이나 '친구들과'처럼 조사가 붙은 말은 쓰지 마세요.
+8. 과장 광고("최고", "1등" 등) 없이, 손님층·매장 특성도 매장 정보에 있는 것만 쓰세요.
+9. tags에는 한국어 태그 5~8개를 '#' 없이 넣으세요. 지역({region_tag_hint} 등)·실제 메뉴 이름·방문 상황(회식장소, 단체모임 등) 중심으로 쓰고, 매장 성격과 다른 업종(카페, 디저트카페, 레스토랑, 이자카야 등)이나 '친구들과'처럼 조사가 붙은 말은 쓰지 마세요.
 10. 같은 표현('친구들과', '예약 가능', '따뜻한 분위기' 등)을 여러 문단에 반복하지 마세요. 문단마다 함께 오기 좋은 자리를 다르게(동료 회식, 가족, 연인, 단체 등 매장 정보에 맞는 범위에서) 쓰세요.
 
 [오늘] {today} ({weekday_ko}요일), {season}{weather_line}

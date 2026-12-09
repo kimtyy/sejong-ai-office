@@ -6,4 +6,5 @@ __pycache__/
 outputs/
 store_info/store_*
 !store_info/store_info.md
+!store_info/store_config.json
 .streamlit/secrets.toml

@@ -1,15 +1,17 @@
 """
 데이터 소스 연결 모듈 (데모 모드 / 매장 모드 읽기 전용).
-환경변수(DATA_MODE, DATABASE_URL)에 따라 예시 데이터(demo) 또는 매장닥터 Supabase DB(store)의
-읽기 전용 view에서 매출·매입·이벤트·인기 메뉴 데이터를 동일한 형식으로 조회한다.
+환경변수(DATA_MODE, DATABASE_URL) 및 설정 오버라이드(set_mode_override)에 따라
+데모 매장(갈비집) 데이터 또는 실제 매장 DB(store)의 읽기 전용 view를 동일한 형식으로 조회한다.
 """
 
 from __future__ import annotations
 
-import os
+import json
+import re
 import time
-from datetime import date, timedelta
-from typing import Callable, Dict, Tuple
+from datetime import timedelta
+from pathlib import Path
+from typing import Callable, Dict, Optional, Tuple
 
 import pandas as pd
 
@@ -26,9 +28,34 @@ _CACHE: Dict[Tuple[str, str], Tuple[float, pd.DataFrame]] = {}
 # store 모드에서 DB 연결/조회 실패로 데모 데이터로 대체 중인지 여부
 _fallback_active: bool = False
 
+# UI 설정 화면 등에서 지정하는 프로세스 레벨 모드 오버라이드 ("store" | "demo" | None)
+_mode_override: Optional[str] = None
+
+# 데모 매장 파일 디렉터리
+_DEMO_DIR = Path(__file__).resolve().parent.parent / "store_info" / "demo"
+
+
+def set_mode_override(mode: Optional[str]) -> None:
+    """데이터 모드를 런타임에 전환한다 ('store', 'demo', 또는 None으로 해제).
+    모드가 바뀌면 데이터 캐시와 매장 설정 캐시를 함께 비운다.
+    """
+    global _mode_override, _fallback_active
+    norm = mode.strip().lower() if isinstance(mode, str) and mode.strip() else None
+    if norm not in ("store", "demo", None):
+        norm = None
+    if norm != _mode_override:
+        _mode_override = norm
+        _fallback_active = False
+        _CACHE.clear()
+        from .store_config import clear_config_cache
+
+        clear_config_cache()
+
 
 def _requested_mode() -> str:
-    """환경변수/secrets의 DATA_MODE와 DATABASE_URL을 확인해 요청된 데이터 모드를 결정한다."""
+    """오버라이드 -> 환경변수/secrets의 DATA_MODE -> DATABASE_URL 유무 순으로 요청 모드를 결정한다."""
+    if _mode_override in ("demo", "store"):
+        return _mode_override
     explicit = get_secret("DATA_MODE").lower()
     if explicit in ("demo", "store"):
         return explicit
@@ -68,7 +95,7 @@ def _set_cached(mode: str, key: str, df: pd.DataFrame) -> None:
 
 
 # ------------------------------------------------------------------
-# 데모 모드 데이터 생성기
+# 데모 모드 데이터 생성기 (한마당 숯불갈비 가상 매장)
 # ------------------------------------------------------------------
 def _demo_daily() -> pd.DataFrame:
     """예시 데이터에서 일별 매출 DataFrame[date, weekday, sales, guests]을 만든다."""
@@ -77,12 +104,12 @@ def _demo_daily() -> pd.DataFrame:
 
 
 def _demo_purchases() -> pd.DataFrame:
-    """예시 데이터의 purchase 열을 주류(40%)와 식자재(60%)로 나눠 매입 DataFrame을 만든다."""
+    """예시 데이터의 purchase 열을 주류(20%)와 식자재(80%)로 나눠 매입 DataFrame을 만든다."""
     raw = make_sample_data()
     rows = []
     for _, row in raw.iterrows():
         total = int(row["purchase"])
-        alc = int(round(total * 0.4, -2))
+        alc = int(round(total * 0.2, -2))
         food = total - alc
         rows.append({"date": row["date"], "category": "alcohol", "amount": alc})
         rows.append({"date": row["date"], "category": "food_ingredients", "amount": food})
@@ -90,47 +117,39 @@ def _demo_purchases() -> pd.DataFrame:
 
 
 def _demo_events() -> pd.DataFrame:
-    """MENU_FAQ 및 매장 특성에 맞춘 예시 이벤트 목록을 반환한다."""
+    """데모 갈비집 매장 특성에 맞춘 가상 이벤트 목록을 반환한다."""
     today = today_kst()
     rows = [
         {
-            "start_date": pd.Timestamp(today - timedelta(days=5)),
-            "end_date": pd.Timestamp(today - timedelta(days=4)),
-            "title": "군 장병 주말 외출·외박 집중 기간",
-            "type": "local",
-            "impact": "high",
-            "recurring_yearly": False,
-        },
-        {
-            "start_date": pd.Timestamp(today - timedelta(days=12)),
-            "end_date": pd.Timestamp(today - timedelta(days=10)),
-            "title": "월말 급여일 프로모션 (라거 1,000cc 인기)",
-            "type": "promotion",
-            "impact": "medium",
-            "recurring_yearly": False,
-        },
-        {
-            "start_date": pd.Timestamp(today - timedelta(days=25)),
-            "end_date": pd.Timestamp(today - timedelta(days=25)),
-            "title": "현리 지역 단체 회식 예약 (24명)",
+            "start_date": pd.Timestamp(today + timedelta(days=3)),
+            "end_date": pd.Timestamp(today + timedelta(days=4)),
+            "title": "주말 가족 외식·단체 룸 예약 집중",
             "type": "group",
-            "impact": "high",
+            "impact": "up",
             "recurring_yearly": False,
         },
         {
-            "start_date": pd.Timestamp(today - timedelta(days=40)),
-            "end_date": pd.Timestamp(today - timedelta(days=33)),
-            "title": "현리 IPA 홉 향 강조 시음 이벤트",
+            "start_date": pd.Timestamp(today - timedelta(days=6)),
+            "end_date": pd.Timestamp(today - timedelta(days=5)),
+            "title": "지역 단체 회식 예약 (룸 24명)",
+            "type": "group",
+            "impact": "up",
+            "recurring_yearly": False,
+        },
+        {
+            "start_date": pd.Timestamp(today - timedelta(days=18)),
+            "end_date": pd.Timestamp(today - timedelta(days=17)),
+            "title": "가족 외식 주말 프로모션",
             "type": "promotion",
             "impact": "medium",
             "recurring_yearly": False,
         },
         {
-            "start_date": pd.Timestamp(today - timedelta(days=60)),
-            "end_date": pd.Timestamp(today - timedelta(days=58)),
-            "title": "지역 축제 및 주말 유동인구 증가",
+            "start_date": pd.Timestamp(today - timedelta(days=35)),
+            "end_date": pd.Timestamp(today - timedelta(days=33)),
+            "title": "지역 축제 방문객 증가",
             "type": "local",
-            "impact": "high",
+            "impact": "up",
             "recurring_yearly": True,
         },
     ]
@@ -138,18 +157,19 @@ def _demo_events() -> pd.DataFrame:
 
 
 def _demo_top_menus(days: int = 28, n: int = 15) -> pd.DataFrame:
-    """MENU_FAQ 대표 메뉴를 기반으로 최근 판매량 순 예시 데이터를 만든다."""
+    """store_info/demo/info.md 메뉴를 기반으로 최근 판매량 순 예시 데이터를 만든다."""
     scale = max(days / 28.0, 0.25)
     base_menus = [
-        ("설맥 라거 500cc", "beer", 420, 5500),
-        ("치킨 반반", "food", 165, 21000),
-        ("감자튀김", "food", 150, 9000),
-        ("설맥 라거 1,000cc", "beer", 135, 9900),
-        ("현리 IPA 500cc", "beer", 118, 7000),
-        ("바이젠 500cc", "beer", 92, 6500),
-        ("소시지 모둠", "food", 84, 18000),
-        ("노가리", "food", 78, 8000),
-        ("흑맥주 스타우트 500cc", "beer", 64, 7000),
+        ("돼지갈비(양념)", "고기", 540, 17000),
+        ("생삼겹살", "고기", 310, 16000),
+        ("소갈비살", "고기", 220, 32000),
+        ("물냉면", "식사", 210, 9000),
+        ("된장찌개", "식사", 195, 3000),
+        ("공기밥", "식사", 380, 1000),
+        ("참이슬", "주류", 260, 5000),
+        ("비빔냉면", "식사", 130, 9000),
+        ("카스", "주류", 145, 5000),
+        ("음료수", "음료", 160, 2000),
     ]
     rows = []
     for name, cat, qty, price in base_menus:
@@ -160,29 +180,41 @@ def _demo_top_menus(days: int = 28, n: int = 15) -> pd.DataFrame:
 
 
 def _demo_liquor_orders() -> pd.DataFrame:
-    """데모 모드용 최근 8주 주류 발주 영수증 품목 예시를 생성한다."""
+    """demo/catalog.json의 typical·unit_price와 delivery_weekday를 기준으로 최근 8주 거래처 발주 예시를 생성한다."""
     today = today_kst()
-    # 가장 최근 목요일 기준으로 8주치 생성
-    days_since_thu = (today.weekday() - 3) % 7
-    last_thu = today - timedelta(days=days_since_thu)
-    demo_items = [
-        ("설맥 라거 케그", 3, 78000),
-        ("현리 IPA 케그", 1, 95000),
-        ("바이젠 케그", 1, 85000),
-        ("스타우트 케그", 1, 92000),
-    ]
+    cfg_path = _DEMO_DIR / "store_config.json"
+    cat_path = _DEMO_DIR / "catalog.json"
+
+    delivery_wd = 1  # 기본 화요일
+    if cfg_path.exists():
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        delivery_wd = int(cfg.get("delivery_weekday", 1))
+
+    catalog = json.loads(cat_path.read_text(encoding="utf-8")) if cat_path.exists() else []
+    days_since_deliv = (today.weekday() - delivery_wd) % 7
+    last_deliv = today - timedelta(days=days_since_deliv)
+
     rows = []
     for w in range(7, -1, -1):
-        d = pd.Timestamp(last_thu - timedelta(weeks=w))
-        for idx, (name, base_qty, unit_price) in enumerate(demo_items):
-            # 주차별로 약간의 변동 부여
-            qty = base_qty + (1 if (w + idx) % 4 == 0 else 0)
-            rows.append({"date": d, "name": name, "quantity": qty, "amount": qty * unit_price})
+        d = pd.Timestamp(last_deliv - timedelta(weeks=w))
+        for idx, spec in enumerate(catalog):
+            # 절반 미만 빈도 품목(예: 한우 등심 4/15)은 매주 발주 내역에서는 제외
+            ow_nums = re.findall(r"\d+", str(spec.get("ordered_weeks", "15/15")))
+            if len(ow_nums) == 2 and int(ow_nums[0]) < int(ow_nums[1]) / 2:
+                continue
+            typ_nums = [int(x) for x in re.findall(r"\d+", str(spec.get("typical", "1")))]
+            mid = round(sum(typ_nums) / len(typ_nums)) if typ_nums else 1
+            qty = max(1, mid + (1 if (w + idx) % 5 == 0 else 0))
+            max_q = int(spec.get("max_qty", qty))
+            qty = min(qty, max_q)
+            price = int(spec.get("unit_price", 0))
+            rows.append({"date": d, "name": spec["item"], "quantity": qty, "amount": qty * price})
+
     return pd.DataFrame(rows, columns=["date", "name", "quantity", "amount"])
 
 
 # ------------------------------------------------------------------
-# 매장 모드 (Supabase PostgreSQL 읽기 전용 view 조회)
+# 매장 모드 (PostgreSQL 읽기 전용 view 조회)
 # ------------------------------------------------------------------
 def _query_store(sql: str, params: tuple = ()) -> Tuple[list, list]:
     """DATABASE_URL에 연결해 파라미터 바인딩된 SELECT 쿼리만 실행한다."""
@@ -220,7 +252,6 @@ def _load_with_fallback(
         _set_cached("demo", key, df)
         return df
 
-    # store 모드 캐시 확인
     cached = _get_cached("store", key)
     if cached is not None:
         return cached
@@ -337,7 +368,7 @@ def get_top_menus(days: int = 28, n: int = 15) -> pd.DataFrame:
 
 
 def get_liquor_orders() -> pd.DataFrame:
-    """풍원식품 주류 발주 영수증 품목 DataFrame[date, name, quantity, amount]을 반환한다 (부가세 포함, 보증금 제외)."""
+    """거래처 발주 내역 DataFrame[date, name, quantity, amount]을 반환한다 (부가세 포함, 보증금 제외)."""
 
     def _store() -> pd.DataFrame:
         sql = """

@@ -19,6 +19,7 @@ from .core import LOG, ask_llm, log, today_kst
 from .datasource import current_mode, get_daily, get_events, get_purchases
 from .faults import FAULTS
 from .registry import REGISTRY, run_agent
+from .store_config import get_config
 from .store_profile import get_store_name
 
 # 에이전트 한글 표시명
@@ -90,9 +91,15 @@ def supervisor_plan_llm(query: str) -> TaskPlan:
 
 def supervisor_plan_rule(query: str) -> TaskPlan:
     """LLM 계획 수립 실패 시 키워드 규칙으로 작업 계획을 세우는 폴백 함수."""
+    supplier = str(get_config().get("supplier") or "").strip()
+    order_kws = ["발주", "주문", "재고", "준비"]
+    if supplier:
+        order_kws.append(supplier)
+        if len(supplier) >= 2:
+            order_kws.append(supplier[:2])
     rules = [
         ("sales", ["매출", "분석", "추이", "장사", "준비", "브리핑"]),
-        ("order", ["발주", "주문", "풍원", "재고", "준비"]),
+        ("order", order_kws),
         ("content", ["홍보", "인스타", "블로그", "쇼츠", "이벤트", "준비"]),
         ("image", ["포스터", "이미지", "사진", "홍보물"]),
         ("customer", ["손님", "문의", "물어", "답변", "예약"]),
@@ -439,7 +446,8 @@ def _build_checklist_items(results: Dict[str, dict], facts: dict) -> List[str]:
     if "order" in results and results["order"].get("success") and not results["order"].get("used_fallback"):
         tc = (facts.get("order") or {}).get("total_cost")
         tc_text = f" (총 {tc:,}원)" if tc is not None else ""
-        items.append(f"풍원식품 발주 제안 검토 후 주문{tc_text}")
+        supplier = str(get_config().get("supplier") or "거래처")
+        items.append(f"{supplier} 발주 제안 검토 후 주문{tc_text}")
 
     if "content" in results and results["content"].get("success") and not results["content"].get("used_fallback"):
         items.append("인스타 홍보글 게시")

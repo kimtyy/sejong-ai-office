@@ -13,6 +13,7 @@ import pandas as pd
 
 from .core import AgentResult, ask_llm
 from .datasource import current_mode, get_daily, get_purchases
+from .store_config import open_weekdays, weekday_ko
 from .store_profile import get_store_name
 
 
@@ -36,12 +37,15 @@ def sales_stats(
         if len(s) >= n
     }
 
-    # 월요일 휴무이므로 영업일 6일을 1주로 계산
-    last7 = df.tail(6)
-    prev7 = df.iloc[-12:-6]
+    # 매장 설정의 영업 요일 수(7 - 휴무일 수)를 1주 기준으로 계산
+    open_wds = open_weekdays()
+    open_days = max(len(open_wds), 1)
+    last7 = df.tail(open_days)
+    prev7 = df.iloc[-(open_days * 2):-open_days]
 
-    # 요일별 평균 매출 (화~일 순서로 정렬, 천 원 단위 반올림)
-    by_wd = df.groupby("weekday")["sales"].mean().reindex(list("화수목금토일")).round(-3)
+    # 매장 설정의 영업 요일 순서대로 평균 매출 정렬 (천 원 단위 반올림)
+    wd_labels = [weekday_ko(i) for i in open_wds]
+    by_wd = df.groupby("weekday")["sales"].mean().reindex(wd_labels).round(-3)
 
     # 5일선과 20일선 교차 신호 판별
     cross = None
