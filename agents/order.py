@@ -19,7 +19,7 @@ from .core import AgentResult, ask_llm, log, today_kst
 from .datasource import get_daily, get_events, get_liquor_orders, get_purchases, get_top_menus
 from .faults import FAULTS
 from .sales import sales_stats
-from .store_config import get_config, open_weekdays
+from .store_config import get_config, open_weekdays, weekday_ko
 from .store_profile import get_order_catalog
 
 
@@ -224,6 +224,17 @@ def _recent_4w_weekly_sales_avg(daily: pd.DataFrame) -> Optional[float]:
     return float(tail["sales"].sum()) / weeks
 
 
+def _format_trend_note(trend_pct: Optional[float], adjust: int) -> str:
+    """5일선 대비 20일선 추세 보정 설명 문구를 생성한다."""
+    if trend_pct is None:
+        return "이동평균 데이터가 부족해 기본 수량을 유지했어요"
+    if adjust > 0:
+        return f"최근 5일 평균이 20일 평균보다 {abs(trend_pct):.1f}% 높아 1단계 늘렸어요"
+    if adjust < 0:
+        return f"최근 5일 평균이 20일 평균보다 {abs(trend_pct):.1f}% 낮아 1단계 줄였어요"
+    return f"최근 5일 평균이 20일 평균 대비 {trend_pct:+.1f}%로 변동 폭이 작아 기본 수량을 유지했어요"
+
+
 def decide_quantities(
     catalog: List[dict],
     order_history: pd.DataFrame,
@@ -234,22 +245,24 @@ def decide_quantities(
 
     규칙:
       1. 품목별 기본 수량(base_qty) = 최근 4회 발주의 수량 중앙값(정수 반올림). 4회 미만이면 typical 하한.
-      2. 수요 보정(adjust) = 7일 예상 매출(요일별 평균 합)이 최근 4주 주간 매출 평균 대비
-         +10% 이상이면 +1, -10% 이하이면 -1, 그 사이면 0.
+      2. 수요 보정(adjust) = 최근 추세 trend = ma5 / ma20 - 1.
+         +10% 이상이면 +1, -10% 이하이면 -1, 그 사이 또는 ma5/ma20 누락 시 0.
       3. typical 범위(하한~상한)로 자르고 max_qty를 넘지 않음.
       4. ordered_weeks 절반 미만 저빈도 품목은 요청문에 직접 언급되지 않으면 제외.
       5. 요청문에 품목·수량이 직접 지정된 경우 지정 수량 우선 (max_qty 제한).
     """
-    # 수요 보정 계산 (+1 / 0 / -1)
-    by_wd = sales_summary.get("요일별_평균매출") or {}
-    expected_7d = sum(float(v) for v in by_wd.values() if v is not None)
-    recent_4w_avg = sales_summary.get("최근4주_주간평균매출")
+    # 수요 보정 계산: 5일선 대 20일선 추세 (+1 / 0 / -1)
+    ma = sales_summary.get("이동평균") or {}
+    ma5 = ma.get("ma5")
+    ma20 = ma.get("ma20")
+    trend_pct: Optional[float] = None
     adjust = 0
-    if expected_7d > 0 and recent_4w_avg and float(recent_4w_avg) > 0:
-        diff_ratio = expected_7d / float(recent_4w_avg) - 1.0
-        if diff_ratio >= 0.10:
+    if ma5 is not None and ma20 is not None and float(ma20) > 0:
+        trend_ratio = float(ma5) / float(ma20) - 1.0
+        trend_pct = round(trend_ratio * 100.0, 1)
+        if trend_ratio >= 0.10:
             adjust = 1
-        elif diff_ratio <= -0.10:
+        elif trend_ratio <= -0.10:
             adjust = -1
 
     # 최근 4회 발주 날짜 추출
@@ -317,6 +330,7 @@ def decide_quantities(
                 "item": item_name,
                 "unit": unit,
                 "base_qty": base_qty,
+                "trend": trend_pct,
                 "adjust": item_adjust,
                 "final_qty": final_qty,
                 "qty": final_qty,
@@ -474,6 +488,7 @@ def order_agent(req: dict) -> AgentResult:
 
     cfg = get_config()
     history_label = str(cfg.get("order_history_label") or "거래처 발주")
+    delivery_ko = weekday_ko(int(cfg.get("delivery_weekday", 3)))
     catalog = get_order_catalog()
     liquor_df = get_liquor_orders()
     top_menus = get_top_menus(days=28, n=15).to_dict(orient="records")
@@ -491,6 +506,10 @@ def order_agent(req: dict) -> AgentResult:
         fb.used_fallback = True
         return fb
 
+    trend_pct = decided[0].get("trend")
+    first_adjust = decided[0].get("adjust", 0)
+    trend_note = _format_trend_note(trend_pct, first_adjust)
+
     # 저빈도 품목 중 제외된 목록 기록
     decided_names = {d["item"] for d in decided}
     adjusted_items: List[str] = []
@@ -507,10 +526,14 @@ def order_agent(req: dict) -> AgentResult:
 품목이나 수량을 절대 바꾸지 말고, 각 품목의 발주 이유(reason)와 전체 요약(summary)만 자연스러운 한국어로 작성하세요.
 
 [규칙]
-1. [확정 발주 수량표]에 있는 품목과 수량(final_qty), unit을 그대로 돌려주고, 각 품목의 reason에 최근 발주(base_qty)·수요 보정(adjust)·매출 통계·날씨·인기 메뉴 근거를 한 줄로 쓰세요.
-2. 데이터에 없는 손님층·요일 특성·매장 특징을 절대 지어내지 마세요.
-3. 모든 설명과 reason은 한국어로 작성하세요.
+1. [확정 발주 수량표]에 있는 품목과 수량(final_qty), unit을 그대로 돌려주고, 각 품목의 reason에 최근 발주(base_qty)·추세 보정(adjust)·인기 메뉴 근거를 한 줄로 쓰세요.
+2. 발주는 내일 하루치가 아니라 다음 입고({delivery_ko}) 후 일주일 치입니다. summary와 reason에 '내일'이라는 단어를 절대 쓰지 말고, "다음 입고({delivery_ko}) 후 일주일 매출 흐름을 고려해 ..." 식으로 쓰세요.
+3. summary에 [추세 보정 근거]("{trend_note}")를 자연스럽게 포함하세요.
+4. 데이터에 없는 손님층·요일 특성·매장 특징을 절대 지어내지 마세요.
+5. 모든 설명과 reason은 한국어로 작성하세요.
 
+[입고 요일] {delivery_ko}요일
+[추세 보정 근거] {trend_note}
 [확정 발주 수량표] {json.dumps(decided, ensure_ascii=False)}
 [최근 8회 {history_label} 평균] {avg_text}
 [최근 발주 2회 내역] {json.dumps(recent_two_orders, ensure_ascii=False)}
@@ -525,6 +548,9 @@ def order_agent(req: dict) -> AgentResult:
 
     plan = parser.parse(ask_llm(prompt, temperature=0.1))
 
+    # 요약·이유에서 '내일' 표현이 남아 있으면 다음 입고 후 일주일 표현으로 치환
+    summary_text = re.sub(r"내일(?:의)?", f"다음 입고({delivery_ko}) 후 일주일", plan.summary or "").strip()
+
     # LLM 응답에서 이유(reason)만 취하고 수량은 코드 확정값으로 강제 고정
     llm_by_item = {it.item: it for it in plan.items}
     validated_items: List[dict] = []
@@ -536,9 +562,9 @@ def order_agent(req: dict) -> AgentResult:
                 log(f"⚠️ order: {w_msg}")
                 warnings.append(w_msg)
                 adjusted_items.append(w_msg)
-            reason = llm_it.reason
+            reason = re.sub(r"내일(?:의)?", f"다음 입고({delivery_ko}) 후 일주일", llm_it.reason or "").strip()
         else:
-            adj_note = f", 수요 보정 {d['adjust']:+d}" if d["adjust"] else ""
+            adj_note = f", 추세 보정 {d['adjust']:+d}" if d["adjust"] else ""
             reason = f"최근 발주 기준 {d['base_qty']}{d['unit']}{adj_note} 반영"
 
         validated_items.append(
@@ -546,6 +572,7 @@ def order_agent(req: dict) -> AgentResult:
                 "item": d["item"],
                 "qty": d["final_qty"],
                 "base_qty": d["base_qty"],
+                "trend": d["trend"],
                 "adjust": d["adjust"],
                 "final_qty": d["final_qty"],
                 "unit": d["unit"],
@@ -570,11 +597,13 @@ def order_agent(req: dict) -> AgentResult:
         data={
             "weather": weather,
             "weather_source": weather_source,
-            "plan": {"summary": plan.summary, "items": validated_items},
+            "plan": {"summary": summary_text, "items": validated_items},
             "total_cost": total_cost,
             "recent_weekly_avg": recent_weekly_avg,
             "avg_basis": avg_basis,
             "last_order": last_order,
+            "trend": trend_pct,
+            "trend_note": trend_note,
             "cost_warning": cost_warning,
             "price_excluded_items": price_excluded,
             "missing_frequent_items": missing_frequent,

@@ -39,7 +39,7 @@ def run_unit_tests() -> bool:
 
     # 1-1. 같은 입력 3회 완전 동일 + 중앙값 + 4회 미만 하한 + 저빈도 제외
     def _case_decide_deterministic():
-        summary = {"요일별_평균매출": {"화": 100, "수": 100, "목": 100}, "최근4주_주간평균매출": 300}
+        summary = {"이동평균": {"ma5": 100, "ma20": 100}}
         r1 = decide_quantities(sample_catalog, hist_df, summary)
         r2 = decide_quantities(sample_catalog, hist_df, summary)
         r3 = decide_quantities(sample_catalog, hist_df, summary)
@@ -54,12 +54,12 @@ def run_unit_tests() -> bool:
 
     # 1-2. +10% 이상 (+1) / -10% 이하 (-1) / typical 자르기 / max_qty 자르기
     def _case_decide_adjust_and_clamp():
-        up_summary = {"요일별_평균매출": {"화": 200, "수": 200}, "최근4주_주간평균매출": 300}  # +33%
+        up_summary = {"이동평균": {"ma5": 115, "ma20": 100}}  # +15%
         res_up = decide_quantities(sample_catalog, hist_df, up_summary)
         assert res_up[0]["adjust"] == 1 and res_up[0]["final_qty"] == 5  # 4+1
         assert res_up[1]["adjust"] == 1 and res_up[1]["final_qty"] == 2  # 1+1
 
-        dn_summary = {"요일별_평균매출": {"화": 100, "수": 100}, "최근4주_주간평균매출": 300}  # -33%
+        dn_summary = {"이동평균": {"ma5": 85, "ma20": 100}}  # -15%
         res_dn = decide_quantities(sample_catalog, hist_df, dn_summary)
         assert res_dn[0]["adjust"] == -1 and res_dn[0]["final_qty"] == 3  # 4-1
         assert res_dn[1]["adjust"] == -1 and res_dn[1]["final_qty"] == 1  # 1-1 -> typical 하한 1로 클램프

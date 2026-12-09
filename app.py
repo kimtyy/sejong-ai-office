@@ -614,6 +614,8 @@ if page == "home":
 
             if "order" in results and results["order"].get("data"):
                 odata = results["order"]["data"]
+                if odata.get("trend_note"):
+                    st.caption(f"📈 추세 보정: {_md_safe(odata['trend_note'])}")
                 oitems = (odata.get("plan") or {}).get("items") or []
                 if oitems:
                     st.markdown("**발주 상세 근거**")
