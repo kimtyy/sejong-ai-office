@@ -1,7 +1,7 @@
 """
-6-M3: 식자재 예측 가능성 분석 — 매칭 사전 정리 + 사장님 정답 비교 그래프 (읽기 전용).
+6-M4: 부재료 참고표 + 순살 오매칭 수정 + 6개 재료 정답 비교 그래프 (읽기 전용).
 ai_office.purchase_items와 ai_office.menu_sales를 매입 마지막 날짜 기준 최근 26주로 맞춰 비교하고,
-'매입 1단위당 판매량'을 사장님 정답과 대조해 PPT용 그래프(chart_6m_answer_check.png)를 생성한다.
+사장님 정답 = 100% 기준 6개 재료 가로 막대 그래프(analysis/output/chart_6m_answer_check.png)를 생성한다.
 """
 
 from __future__ import annotations
@@ -24,24 +24,26 @@ import matplotlib.pyplot as plt  # noqa: E402
 plt.rcParams["font.family"] = "Malgun Gothic"
 plt.rcParams["axes.unicode_minus"] = False
 
-# 순살닭 매입 키워드 (정규화 후 비교, 거래처 필터 없음)
+# 순살닭 매입 키워드 (정규화 후 비교, 거래처 필터 없음, 돼지·소·뼈 부위·오매칭 제외)
 BONELESS_KEYWORDS: List[str] = ["닭다리살", "닭정육", "다리살"]
-BONELESS_EXCLUDES: Tuple[str, ...] = ("돈까스", "가라아게", "뼈", "통다리", "북채", "윙", "봉")
+BONELESS_EXCLUDES: Tuple[str, ...] = (
+    "돈까스",
+    "가라아게",
+    "뼈",
+    "통다리",
+    "북채",
+    "윙",
+    "봉",
+    "돼지",
+    "뒷다리",
+    "소",
+    "우",
+)
 
 _KG_MULTI_PAT = re.compile(r"(\d+(?:\.\d+)?)\s*kg\s*[*xX×]\s*(\d+)", re.IGNORECASE)
 _KG_SINGLE_PAT = re.compile(r"(\d+(?:\.\d+)?)\s*kg", re.IGNORECASE)
-
-
-def parse_kg_per_unit(name: str, qty_raw: object = None, unit_val: object = None) -> float | None:
-    """품목명·quantity_raw·unit에서 단위당 kg 용량을 추출한다. 없으면 None."""
-    text = f"{name or ''} {qty_raw or ''} {unit_val or ''}"
-    m_mul = _KG_MULTI_PAT.search(text)
-    if m_mul:
-        return float(m_mul.group(1)) * float(m_mul.group(2))
-    m_one = _KG_SINGLE_PAT.search(text)
-    if m_one:
-        return float(m_one.group(1))
-    return None
+_G_SINGLE_PAT = re.compile(r"(\d+(?:\.\d+)?)\s*g(?:\b|[^a-zA-Z])", re.IGNORECASE)
+_PACK_PAT = re.compile(r"(\d+)\s*(?:팩|입|봉|개입)", re.IGNORECASE)
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 CSV_OUT_DIR = ROOT_DIR / "outputs" / "analysis_6m"
@@ -54,21 +56,46 @@ def norm_text(s: object) -> str:
     return re.sub(r"[^0-9A-Za-z가-힣]", "", str(s or "")).lower()
 
 
+def parse_kg_per_unit(name: str, qty_raw: object = None, unit_val: object = None) -> float | None:
+    """품목명·quantity_raw·unit에서 단위당 kg 용량을 추출한다. 없으면 None."""
+    text = f"{name or ''} {qty_raw or ''} {unit_val or ''}"
+    m_mul = _KG_MULTI_PAT.search(text)
+    if m_mul:
+        return float(m_mul.group(1)) * float(m_mul.group(2))
+    m_one = _KG_SINGLE_PAT.search(text)
+    if m_one:
+        return float(m_one.group(1))
+    m_g = _G_SINGLE_PAT.search(text)
+    if m_g:
+        return float(m_g.group(1)) / 1000.0
+    return None
+
+
+def parse_pack_hint(name: str, qty_raw: object = None, unit_val: object = None) -> str:
+    """품목명·quantity_raw·unit에서 kg/g/팩 용량 표기 문자열을 추출한다."""
+    text = f"{name or ''} {qty_raw or ''} {unit_val or ''}"
+    hints: List[str] = []
+    m_mul = _KG_MULTI_PAT.search(text)
+    if m_mul:
+        hints.append(m_mul.group(0))
+    else:
+        m_one = _KG_SINGLE_PAT.search(text)
+        if m_one:
+            hints.append(m_one.group(0))
+        else:
+            m_g = _G_SINGLE_PAT.search(text)
+            if m_g:
+                hints.append(m_g.group(0).strip())
+    m_pk = _PACK_PAT.search(text)
+    if m_pk:
+        hints.append(m_pk.group(0))
+    return ", ".join(hints) if hints else "표기없음"
+
+
 def week_monday(dt_series: pd.Series) -> pd.Series:
     """각 날짜가 속한 주(월~일)의 월요일 날짜를 반환한다."""
     ts = pd.to_datetime(dt_series)
     return (ts - pd.to_timedelta(ts.dt.day_of_week, unit="D")).dt.normalize()
-
-
-def stability_label(cv: float) -> str:
-    """변동계수(CV) 기준 안정성 판정."""
-    if pd.isna(cv):
-        return "산출불가"
-    if cv < 0.15:
-        return "안정"
-    if cv <= 0.30:
-        return "보통"
-    return "불안정"
 
 
 def _cv(series: pd.Series) -> float:
@@ -78,81 +105,73 @@ def _cv(series: pd.Series) -> float:
     return float(v.std(ddof=1) / v.mean())
 
 
-def make_ppt_chart(answer_rows: List[Dict], out_path: Path) -> None:
-    """PPT용 16:9 가로 막대 그래프 (사장님 정답 vs 데이터 26주 누적, 금액 미포함)."""
+def make_ppt_chart_6items(rows: List[Dict], out_path: Path) -> None:
+    """PPT용 16:9 가로 막대 그래프 — 6개 재료 '사장님 정답 = 100%' 통일 (금액 미포함)."""
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
-    labels = [f"{r['묶음']}\n({r['매입 단위']})" for r in answer_rows]
-    answers = [float(r["사장님 정답"]) for r in answer_rows]
-    actuals = [float(r["데이터(누적)"]) for r in answer_rows]
-    diffs = [float(r["차이(%)"]) for r in answer_rows]
+    labels = [r["차트레이블"] for r in rows]
+    pcts = [float(r["정답대비(%)"]) for r in rows]
+    bar_texts = [r["막대라벨"] for r in rows]
 
     y = np.arange(len(labels))
-    bar_h = 0.34
+    bar_colors = ["#1B2A41" if p >= 95.0 else "#B8892F" for p in pcts]
 
     fig, ax = plt.subplots(figsize=(12.8, 7.2))
     fig.patch.set_facecolor("#FAF7F2")
     ax.set_facecolor("#FFFFFF")
 
-    bars_ans = ax.barh(y - bar_h / 2, answers, height=bar_h, color="#1B2A41", label="사장님 정답 (경험 기준)")
-    bars_dat = ax.barh(y + bar_h / 2, actuals, height=bar_h, color="#B8892F", label="데이터 계산 (최근 26주 누적)")
+    bars = ax.barh(y, pcts, height=0.56, color=bar_colors, edgecolor="none", zorder=3)
+    ax.axvline(100.0, color="#C0392B", linestyle="--", linewidth=2.0, zorder=4, label="사장님 정답 (100%)")
 
     ax.set_yticks(y)
-    ax.set_yticklabels(labels, fontsize=15, fontweight="bold", color="#1B2A41")
+    ax.set_yticklabels(labels, fontsize=14, fontweight="bold", color="#1B2A41")
     ax.invert_yaxis()
-    ax.set_xlabel("매입 1단위당 판매 수량", fontsize=14, fontweight="bold", color="#1B2A41", labelpad=10)
-    ax.tick_params(axis="x", labelsize=13, colors="#374151")
+    ax.set_xlabel("사장님 정답 대비 비율 (%)", fontsize=13.5, fontweight="bold", color="#1B2A41", labelpad=10)
+    ax.tick_params(axis="x", labelsize=12.5, colors="#374151")
 
-    xmax = max(max(answers), max(actuals)) * 1.28
+    xmax = max(max(pcts), 100.0) * 1.38
     ax.set_xlim(0, xmax)
-    ax.grid(axis="x", linestyle="--", alpha=0.35, color="#9CA3AF")
-    ax.set_axisbelow(True)
+    ax.grid(axis="x", linestyle=":", alpha=0.4, color="#9CA3AF", zorder=0)
     for spine in ("top", "right"):
         ax.spines[spine].set_visible(False)
 
-    for b, val in zip(bars_ans, answers):
+    for b, pct, txt in zip(bars, pcts, bar_texts):
         ax.text(
-            val + xmax * 0.015,
+            pct + xmax * 0.014,
             b.get_y() + b.get_height() / 2,
-            f"{val:.2f}".rstrip("0").rstrip("."),
+            f"{pct:.1f}%  ({txt})",
             va="center",
             ha="left",
-            fontsize=14,
+            fontsize=13,
             fontweight="bold",
             color="#1B2A41",
+            zorder=5,
+            bbox=dict(boxstyle="round,pad=0.18", facecolor="#FFFFFF", edgecolor="none", alpha=0.9),
         )
 
-    for b, val, diff in zip(bars_dat, actuals, diffs):
-        ax.text(
-            val + xmax * 0.015,
-            b.get_y() + b.get_height() / 2,
-            f"{val:.2f}  ({diff:+.1f}%)",
-            va="center",
-            ha="left",
-            fontsize=14,
-            fontweight="bold",
-            color="#8F671D",
-        )
-
-    ax.set_title(
-        "레시피 입력 없이, 매입과 판매만으로 찾은 재료 1단위당 판매량",
-        fontsize=19,
+    fig.suptitle(
+        "레시피 입력 없이, 영수증과 판매 기록만으로 찾은 재료 사용량 (사장님 정답 = 100%)",
+        fontsize=17.5,
         fontweight="bold",
         color="#1B2A41",
-        pad=18,
+        y=0.955,
     )
-    ax.legend(loc="upper right", fontsize=13, frameon=True, facecolor="#FAF7F2", edgecolor="#E5DFD3")
-
-    fig.text(
-        0.5,
-        0.02,
-        "※ 데이터가 정답보다 소폭 낮은 차이는 조리 로스·시식·기말 재고 잔여분 포함에 따른 자연 오차입니다.",
-        ha="center",
-        fontsize=11.5,
+    ax.set_title(
+        "100%보다 낮은 만큼 = 손질 로스·시식·남은 재고  (최근 26주 누적 기준)",
+        fontsize=12.5,
         color="#6B7280",
+        pad=14,
+    )
+    ax.legend(
+        loc="upper right",
+        bbox_to_anchor=(1.0, 1.095),
+        fontsize=12,
+        frameon=True,
+        facecolor="#FAF7F2",
+        edgecolor="#E5DFD3",
     )
 
-    fig.tight_layout(rect=[0.02, 0.06, 0.98, 0.96])
+    fig.tight_layout(rect=[0.01, 0.02, 0.99, 0.92])
     fig.savefig(out_path, dpi=150)
     plt.close(fig)
 
@@ -169,7 +188,6 @@ def main() -> None:
 
     with psycopg.connect(db_url, connect_timeout=10) as conn:
         with conn.cursor() as cur:
-            # 뷰 존재 확인
             cur.execute(
                 """
                 SELECT 1 FROM information_schema.views
@@ -180,13 +198,12 @@ def main() -> None:
                 print("뷰 없음 — sql/6m_purchase_items.sql 실행 필요")
                 return
 
-            # 분석 기간 끝을 purchase_items 마지막 날짜에 맞춤 (menu_sales도 동일 종료일 적용)
             cur.execute("SELECT MAX(date) FROM ai_office.purchase_items")
             end_dt = pd.Timestamp(cur.fetchone()[0]).normalize()
             start_dt = (end_dt - pd.Timedelta(weeks=26)).normalize()
-            print("=" * 76)
-            print(f"[6-M3 분석 기간] {start_dt.date()} ~ {end_dt.date()} (purchase_items 마지막 날짜 기준 26주)")
-            print("=" * 76)
+            print("=" * 80)
+            print(f"[6-M4 분석 기간] {start_dt.date()} ~ {end_dt.date()} (purchase_items 마지막 날짜 기준 26주)")
+            print("=" * 80)
 
             cur.execute(
                 """
@@ -206,7 +223,9 @@ def main() -> None:
             pi_df["amount"] = pd.to_numeric(pi_df["amount"], errors="coerce").fillna(0.0)
             pi_df["name"] = pi_df["name"].fillna("").astype(str).str.strip()
             pi_df["vendor"] = pi_df["vendor"].fillna("").astype(str).str.strip()
+            pi_df["quantity_raw"] = pi_df["quantity_raw"].fillna("").astype(str).str.strip()
             pi_df["norm_name"] = pi_df["name"].apply(norm_text)
+            pi_df["norm_vendor"] = pi_df["vendor"].apply(norm_text)
 
             cur.execute(
                 """
@@ -222,7 +241,6 @@ def main() -> None:
             ms_df["name"] = ms_df["name"].fillna("").astype(str).str.strip()
             ms_df["norm_name"] = ms_df["name"].apply(norm_text)
             ms_df["quantity"] = pd.to_numeric(ms_df["quantity"], errors="coerce").fillna(0.0)
-            ms_df["amount"] = pd.to_numeric(ms_df["amount"], errors="coerce").fillna(0.0)
 
             all_weeks = pd.date_range(
                 start=week_monday(pd.Series([start_dt])).iloc[0],
@@ -230,292 +248,327 @@ def main() -> None:
                 freq="7D",
             )
 
-            # ── 제외된 품목/메뉴 확인용 기록 ──
-            excluded_log: Dict[str, List[str]] = {}
-
-            # 뼈 치킨: 피자/폴드 제외된 메뉴 기록
-            chk_menu_excluded = ms_df[
-                ms_df["norm_name"].apply(lambda s: ("치킨" in s or "반반" in s) and ("순살" not in s) and any(x in s for x in ("피자", "폴드")))
-            ]["name"].unique().tolist()
-            excluded_log["뼈 치킨(메뉴 제외)"] = chk_menu_excluded
-
-            # 빙수: 비타민우유 외 제외된 매입 품목 기록
-            bingsu_pur_excluded = pi_df[
-                pi_df["norm_name"].apply(lambda s: any(k in s for k in ("우유", "연유", "빙수")) and ("비타민우유" not in s))
-            ]["name"].unique().tolist()
-            excluded_log["빙수(매입 제외 — 팥은 보조표 분리)"] = bingsu_pur_excluded
-
-            # 순살: 오매칭(돈까스·가라아게·뼈 부위) 제외 기록
-            boneless_pur_excluded = pi_df[
+            # ── 작업 0: 순살 오매칭 수정 (돼지·뒷다리·소·우 제외) ──
+            norm_bl_kws = [norm_text(k) for k in BONELESS_KEYWORDS]
+            bl_matched = pi_df[
+                pi_df["norm_name"].apply(
+                    lambda s: any(kw in s for kw in norm_bl_kws)
+                    and not any(ex in s for ex in BONELESS_EXCLUDES)
+                )
+            ]
+            bl_excluded = pi_df[
                 pi_df["norm_name"].apply(
                     lambda s: (any(k in s for k in ("순살", "냉동닭", "닭다리살", "닭정육", "다리살")))
-                    and any(x in s for x in BONELESS_EXCLUDES)
+                    and any(ex in s for ex in BONELESS_EXCLUDES)
                 )
-            ]["name"].unique().tolist()
-            excluded_log["순살(오매칭/뼈 부위 매입 제외)"] = boneless_pur_excluded
+            ][["name", "vendor"]].drop_duplicates().to_dict(orient="records")
 
-            # 감자튀김: 전분 제외 기록
-            fries_pur_excluded = pi_df[
-                pi_df["norm_name"].apply(lambda s: any(k in s for k in ("감자", "후렌치", "프라이")) and ("전분" in s))
-            ]["name"].unique().tolist()
-            excluded_log["감자튀김(오매칭 매입 제외)"] = fries_pur_excluded
+            print("\n[작업 0: 순살 오매칭 수정]")
+            if bl_matched.empty:
+                print("  - 순살: 매입 기록 없음(영수증 미입력)")
+            else:
+                print(f"  - 순살 매칭: {len(bl_matched)}건")
+            print(f"  - 순살 제외 품목: {bl_excluded}")
 
-            # 동광건어 거래처 품목 확인용 출력
-            dg_df = pi_df[pi_df["vendor"].str.contains("동광건어", na=False)]
-            print("\n[확인용: 동광건어 거래처 매입 품목 (26주)]")
-            if not dg_df.empty:
-                dg_agg = dg_df.groupby("name", as_index=False).agg(수량=("quantity", "sum"), 횟수=("date", "count"))
-                for _, r in dg_agg.iterrows():
-                    print(f"  - {r['name']}: 수량 {r['수량']:g} ({int(r['횟수'])}회)")
-
-            # ── 핵심 3묶음: 매입 1단위당 판매량 계산 ──
-            core_specs: List[Tuple[str, str, str, float, Callable[[str], bool], Callable[[str], bool]]] = [
-                (
-                    "bone_chicken",
-                    "뼈 치킨",
-                    "생닭 1수",
-                    1.0,
-                    lambda s: ("치킨" in s or "반반" in s) and not any(x in s for x in ("순살", "피자", "폴드")),
-                    lambda s: (
-                        any(k in s for k in ("생닭", "육계", "염지"))
-                        or bool(re.search(r"닭\d*호|\d+호닭", s))
-                    )
-                    and not any(x in s for x in ("순살", "냉동")),
-                ),
-                (
-                    "meoktai",
-                    "먹태",
-                    "맛태 1봉",
-                    10.0,
-                    lambda s: "먹태" in s,
-                    lambda s: any(k in s for k in ("맛태", "먹태", "황태채")),
-                ),
-                (
-                    "bingsu",
-                    "빙수",
-                    "비타민우유 2.3L 1병",
-                    7.0,
-                    lambda s: "빙수" in s,
-                    lambda s: "비타민우유" in s,
-                ),
-            ]
-
+            # ── 작업 1 & 3: 6개 재료 정답 비교표 (뼈 치킨, 먹태, 빙수(우유), 팥빙수, 쌈스테이크, 차돌양지) ──
             answer_rows: List[Dict] = []
-            print("\n" + "=" * 76)
-            print("[작업 1] 핵심 3묶음 매칭 결과 (정규화 후 비교)")
-            print("=" * 76)
 
-            for slug, label, unit_desc, answer_val, menu_pred, pur_pred in core_specs:
+            def _add_yield_item(
+                slug: str,
+                label: str,
+                chart_label: str,
+                unit_desc: str,
+                unit_short: str,
+                answer_val: float,
+                menu_pred: Callable[[str], bool],
+                pur_pred: Callable[[str], bool],
+            ) -> None:
                 m_sub = ms_df[ms_df["norm_name"].apply(menu_pred)].copy()
                 p_sub = pi_df[pi_df["norm_name"].apply(pur_pred)].copy()
-
-                m_summary = m_sub.groupby("name")["quantity"].sum().sort_values(ascending=False).to_dict()
-                p_summary = p_sub.groupby(["name", "vendor"])["quantity"].sum().sort_values(ascending=False).to_dict()
-
-                print(f"\n  [{label}]")
-                print(f"    - 매칭 메뉴 (합계 {int(m_sub['quantity'].sum()):,}개): {m_summary}")
-                print(f"    - 매칭 매입 (합계 {p_sub['quantity'].sum():g}): {p_summary}")
-
                 m_sub["week"] = week_monday(m_sub["date"])
                 p_sub["week"] = week_monday(p_sub["date"])
-                w_m = m_sub.groupby("week", as_index=True).agg(sales_qty=("quantity", "sum"))
-                w_p = p_sub.groupby("week", as_index=True).agg(pur_qty=("quantity", "sum"))
-                wk = pd.DataFrame(index=all_weeks).join(w_m).join(w_p).fillna(0.0)
-                wk.index.name = "week"
-
-                # 매입 1단위당 판매량 = 판매 ÷ 매입
-                tot_sales = float(wk["sales_qty"].sum())
-                tot_pur = float(wk["pur_qty"].sum())
-                cum_yield = (tot_sales / tot_pur) if tot_pur > 0 else float("nan")
-
-                wk["yield_8w"] = wk["sales_qty"].rolling(8).sum() / wk["pur_qty"].rolling(8).sum().replace(0, np.nan)
-                wk["yield_12w"] = wk["sales_qty"].rolling(12).sum() / wk["pur_qty"].rolling(12).sum().replace(0, np.nan)
-
-                y8_mean = float(wk["yield_8w"].dropna().mean()) if wk["yield_8w"].notna().any() else float("nan")
-                y12_mean = float(wk["yield_12w"].dropna().mean()) if wk["yield_12w"].notna().any() else float("nan")
-                cv8 = _cv(wk["yield_8w"])
-                cv12 = _cv(wk["yield_12w"])
-                diff_pct = ((cum_yield - answer_val) / answer_val * 100.0) if pd.notna(cum_yield) else float("nan")
-                note = "로스·시식·재고 남음 포함" if (pd.notna(cum_yield) and cum_yield < answer_val) else "정답 이상"
-
-                wk.to_csv(CSV_OUT_DIR / f"weekly_6m3_{slug}.csv", encoding="utf-8-sig")
-
+                wk = (
+                    pd.DataFrame(index=all_weeks)
+                    .join(m_sub.groupby("week")["quantity"].sum().rename("sales_qty"))
+                    .join(p_sub.groupby("week")["quantity"].sum().rename("pur_qty"))
+                    .fillna(0.0)
+                )
+                tot_s = float(wk["sales_qty"].sum())
+                tot_p = float(wk["pur_qty"].sum())
+                val = (tot_s / tot_p) if tot_p > 0 else float("nan")
+                pct = (val / answer_val * 100.0) if pd.notna(val) else float("nan")
+                diff = pct - 100.0
+                wk["y8"] = wk["sales_qty"].rolling(8).sum() / wk["pur_qty"].rolling(8).sum().replace(0, np.nan)
+                wk["y12"] = wk["sales_qty"].rolling(12).sum() / wk["pur_qty"].rolling(12).sum().replace(0, np.nan)
+                ans_str = f"{int(answer_val)}{unit_short}" if answer_val == int(answer_val) else f"{answer_val:.1f}{unit_short}"
+                val_str = f"{val:.2f}{unit_short}" if answer_val < 10 else f"{val:.1f}{unit_short}"
                 answer_rows.append(
                     {
                         "묶음": label,
+                        "차트레이블": chart_label,
                         "매입 단위": unit_desc,
-                        "26주판매": int(tot_sales),
-                        "26주매입": round(tot_pur, 1),
-                        "데이터(누적)": round(cum_yield, 2),
-                        "사장님 정답": answer_val,
-                        "차이(%)": round(diff_pct, 1),
-                        "8주평균": round(y8_mean, 2) if pd.notna(y8_mean) else None,
-                        "12주평균": round(y12_mean, 2) if pd.notna(y12_mean) else None,
-                        "CV_8주": round(cv8, 3) if pd.notna(cv8) else None,
-                        "CV_12주": round(cv12, 3) if pd.notna(cv12) else None,
-                        "해석": note,
+                        "26주판매": int(tot_s),
+                        "26주매입": f"{tot_p:g}",
+                        "데이터": val_str,
+                        "사장님 정답": ans_str,
+                        "정답대비(%)": round(pct, 1),
+                        "차이(%)": round(diff, 1),
+                        "8주평균": round(float(wk["y8"].dropna().mean()), 2) if wk["y8"].notna().any() else None,
+                        "12주평균": round(float(wk["y12"].dropna().mean()), 2) if wk["y12"].notna().any() else None,
+                        "막대라벨": f"{val_str} / {ans_str}",
                     }
                 )
 
-            # ── 빙수 보조표: 팥(빙수팥/통단팥) vs 팥빙수 ──
-            pat_menu = ms_df[ms_df["norm_name"].apply(lambda s: "팥빙수" in s)]
-            pat_pur = pi_df[pi_df["norm_name"].apply(lambda s: "빙수팥" in s or "통단팥" in s)]
-            pat_sales = float(pat_menu["quantity"].sum())
-            pat_qty = float(pat_pur["quantity"].sum())
-            pat_yield = (pat_sales / pat_qty) if pat_qty > 0 else float("nan")
-            print("\n  [보조표: 빙수팥/통단팥 vs 팥빙수]")
-            print(f"    - 매칭 매입: {pat_pur.groupby('name')['quantity'].sum().to_dict()}")
-            print(f"    - 26주 팥빙수 판매 {int(pat_sales)}개 ÷ 팥 매입 {pat_qty:g}팩 = 1팩(3kg)당 {pat_yield:.2f}개")
-
-            # ── 순살 치킨 (닭다리살·닭정육·다리살, 거래처 필터 없음, kg 환산) ──
-            print("\n  [순살 치킨]")
-            bl_menu = ms_df[ms_df["norm_name"].apply(lambda s: "순살" in s)].copy()
-            bl_sales_tot = float(bl_menu["quantity"].sum())
-            bl_rows_count = 0
-            if not BONELESS_KEYWORDS:
-                print("    - 순살 품목명 확인 필요 (BONELESS_KEYWORDS 미설정)")
-            else:
-                norm_kws = [norm_text(k) for k in BONELESS_KEYWORDS]
-                bl_pur = pi_df[
-                    pi_df["norm_name"].apply(
-                        lambda s: any(kw in s for kw in norm_kws)
-                        and not any(ex in s for ex in BONELESS_EXCLUDES)
-                    )
-                ].copy()
-                bl_rows_count = len(bl_pur)
-                print(f"    - 매칭 메뉴 (합계 {int(bl_sales_tot)}개): {bl_menu.groupby('name')['quantity'].sum().to_dict()}")
-                print(f"    - 매칭 매입 행 수: {bl_rows_count}건")
-                if bl_pur.empty:
-                    print("    - 매칭된 순살 매입 품목 없음")
-                else:
-                    bl_pur["unit_kg"] = [
-                        parse_kg_per_unit(nm, qr, u)
-                        for nm, qr, u in zip(bl_pur["name"], bl_pur["quantity_raw"], bl_pur["unit"])
-                    ]
-                    bl_pur["total_kg"] = np.where(
-                        bl_pur["unit_kg"].notna(),
-                        bl_pur["unit_kg"] * bl_pur["quantity"],
-                        np.nan,
-                    )
-                    print("    - 매칭된 순살 매입 전체 목록 (날짜 / 거래처 / 품목명 / quantity / quantity_raw / kg):")
-                    for _, r in bl_pur.iterrows():
-                        kg_str = f"{r['total_kg']:.2f}kg (단위 {r['unit_kg']:g}kg)" if pd.notna(r["total_kg"]) else "kg 미상"
-                        print(
-                            f"      * {r['date'].date()} | {r['vendor']} | {r['name']} | "
-                            f"qty={r['quantity']:g} | raw={r['quantity_raw']!r} | {kg_str}"
-                        )
-                    known_kg_df = bl_pur[bl_pur["total_kg"].notna()]
-                    unknown_kg_df = bl_pur[bl_pur["total_kg"].isna()]
-                    tot_bl_kg = float(known_kg_df["total_kg"].sum())
-                    kg_per_serving = (tot_bl_kg / bl_sales_tot) if (bl_sales_tot > 0 and tot_bl_kg > 0) else float("nan")
-                    diff_bl = ((kg_per_serving - 0.4) / 0.4 * 100.0) if pd.notna(kg_per_serving) else float("nan")
-                    packs_2kg = tot_bl_kg / 2.0
-                    servings_per_2kg = (bl_sales_tot / packs_2kg) if packs_2kg > 0 else float("nan")
-                    print(
-                        f"    - kg 합계(표기 확인 {len(known_kg_df)}건): {tot_bl_kg:.2f}kg "
-                        f"(kg 미상 별도 {len(unknown_kg_df)}건 제외)"
-                    )
-                    if pd.notna(kg_per_serving):
-                        print(
-                            f"    - 순살 판매 1개당 kg: {kg_per_serving:.3f}kg (사장님 정답 0.4kg, 차이 {diff_bl:+.1f}%) | "
-                            f"2kg 1팩당 {servings_per_2kg:.2f}인분 (정답 5인분)"
-                        )
-                    # 순살이 매입 10건 이상 + kg 환산 가능하면 PPT 그래프 막대 추가
-                    if len(known_kg_df) >= 10 and pd.notna(servings_per_2kg):
-                        answer_rows.append(
-                            {
-                                "묶음": "순살 치킨",
-                                "매입 단위": "닭다리살 2kg 1팩",
-                                "26주판매": int(bl_sales_tot),
-                                "26주매입": round(packs_2kg, 1),
-                                "데이터(누적)": round(servings_per_2kg, 2),
-                                "사장님 정답": 5.0,
-                                "차이(%)": round((servings_per_2kg - 5.0) / 5.0 * 100.0, 1),
-                                "8주평균": None,
-                                "12주평균": None,
-                                "CV_8주": None,
-                                "CV_12주": None,
-                                "해석": "로스·시식·재고 남음 포함" if servings_per_2kg < 5.0 else "정답 이상",
-                            }
-                        )
-
-            # ── 황소축산 묶음 2개 (쌈스테이크, 차돌양지쌀국수 — 정답은 아직 없음) ──
-            print("\n" + "=" * 76)
-            print("[작업 2-추가] 황소축산 묶음 2개 (정답: 사장님 확인 필요)")
-            print("=" * 76)
-            hs_specs = [
-                ("쌈스테이크", lambda s: "쌈스테이" in s, lambda s: "쌈스테이" in s),
-                ("차돌양지쌀국수", lambda s: "차돌양지쌀국수" in s, lambda s: "차돌양지" in s),
-            ]
-            for hs_label, m_pred, p_pred in hs_specs:
-                hm = ms_df[ms_df["norm_name"].apply(m_pred)]
-                hp = pi_df[
-                    pi_df["vendor"].str.contains("황소축산", na=False)
-                    & pi_df["norm_name"].apply(p_pred)
-                ].copy()
-                m_cnt = int(hm["quantity"].sum())
-                p_rows = len(hp)
-                p_qty = float(hp["quantity"].sum())
-                hp["unit_kg"] = [
-                    parse_kg_per_unit(nm, qr, u)
-                    for nm, qr, u in zip(hp["name"], hp["quantity_raw"], hp["unit"])
-                ]
-                known_kg = hp[hp["unit_kg"].notna()]
-                kg_sum = float((known_kg["unit_kg"] * known_kg["quantity"]).sum()) if not known_kg.empty else 0.0
-                per_unit = (m_cnt / p_qty) if p_qty > 0 else float("nan")
-                per_kg = (m_cnt / kg_sum) if kg_sum > 0 else float("nan")
-                raw_vals = hp["quantity_raw"].unique().tolist()
-                kg_vals = hp["unit_kg"].dropna().unique().tolist()
-                print(f"\n  [{hs_label}]")
-                print(f"    - 매칭 메뉴 (판매 {m_cnt}개): {hm.groupby('name')['quantity'].sum().to_dict()}")
-                print(
-                    f"    - 매입(황소축산): {p_rows}건 | 합계 수량 {p_qty:g} | "
-                    f"quantity_raw={raw_vals} | kg표기={kg_vals if kg_vals else '없음'}"
-                )
-                print(f"    - 매입 품목 상세: {hp.groupby('name')['quantity'].sum().to_dict()}")
-                if pd.notna(per_kg):
-                    print(f"    - 매입 1kg당 판매: {per_kg:.2f}개 (1단위당 {per_unit:.2f}개) | 사장님 정답: 사장님 확인 필요")
-                elif pd.notna(per_unit):
-                    print(f"    - 매입 1단위당 판매: {per_unit:.2f}개 | 사장님 정답: 사장님 확인 필요")
-                else:
-                    print("    - 매입 수량 없음 | 사장님 정답: 사장님 확인 필요")
-
-            # ── 감자튀김: CSV만 유지, 보고 표에서는 제외 ──
-            fr_m = ms_df[ms_df["norm_name"].apply(lambda s: any(k in s for k in ("감자", "후렌치", "프라이")))].copy()
-            fr_p = pi_df[
-                pi_df["norm_name"].apply(
-                    lambda s: any(k in s for k in ("감자", "후렌치", "프라이")) and ("전분" not in s)
-                )
-            ].copy()
-            fr_m["week"] = week_monday(fr_m["date"])
-            fr_p["week"] = week_monday(fr_p["date"])
-            fr_wk = (
-                pd.DataFrame(index=all_weeks)
-                .join(fr_m.groupby("week")["quantity"].sum().rename("sales_qty"))
-                .join(fr_p.groupby("week")["quantity"].sum().rename("pur_qty"))
-                .fillna(0.0)
+            _add_yield_item(
+                "bone_chicken",
+                "뼈 치킨",
+                "뼈 치킨\n(생닭 1수)",
+                "생닭 1수",
+                "마리",
+                1.0,
+                lambda s: ("치킨" in s or "반반" in s) and not any(x in s for x in ("순살", "피자", "폴드")),
+                lambda s: (any(k in s for k in ("생닭", "육계", "염지")) or bool(re.search(r"닭\d*호|\d+호닭", s)))
+                and not any(x in s for x in ("순살", "냉동")),
             )
-            fr_wk.to_csv(CSV_OUT_DIR / "weekly_fries.csv", encoding="utf-8-sig")
-            print(f"\n  [감자튀김] 데이터 부족(매입 {len(fr_p)}건, 전분 제외) -> 보고 표 제외, CSV 유지")
-            print(f"    - 매칭 매입(전분 제외): {fr_p.groupby('name')['quantity'].sum().to_dict()}")
+            _add_yield_item(
+                "meoktai",
+                "먹태",
+                "먹태\n(맛태 1봉)",
+                "맛태 1봉",
+                "접시",
+                10.0,
+                lambda s: "먹태" in s,
+                lambda s: any(k in s for k in ("맛태", "먹태", "황태채")),
+            )
+            _add_yield_item(
+                "bingsu_milk",
+                "빙수(우유)",
+                "빙수 (우유)\n(2.3L 1병)",
+                "비타민우유 2.3L 1병",
+                "개",
+                7.0,
+                lambda s: "빙수" in s,
+                lambda s: "비타민우유" in s,
+            )
+            _add_yield_item(
+                "patbingsu",
+                "팥빙수",
+                "팥빙수 (팥)\n(3kg 1팩)",
+                "빙수팥 3kg 1팩",
+                "개",
+                16.0,
+                lambda s: "팥빙수" in s,
+                lambda s: "빙수팥" in s or "통단팥" in s,
+            )
 
-            # ── 제외된 품목 전체 출력 ──
-            print("\n" + "=" * 76)
-            print("[제외된 품목 목록]")
-            print("=" * 76)
-            for k, v in excluded_log.items():
-                print(f"  - {k}: {v}")
+            # 황소축산 1) 쌈스테이크: quantity = kg, 1접시당 g (정답 200g)
+            ssam_m = ms_df[ms_df["norm_name"].apply(lambda s: "쌈스테이" in s)]
+            ssam_p = pi_df[
+                pi_df["vendor"].str.contains("황소축산", na=False)
+                & pi_df["norm_name"].apply(lambda s: "쌈스테이" in s)
+            ]
+            ssam_sales = int(ssam_m["quantity"].sum())
+            ssam_kg = float(ssam_p["quantity"].sum())
+            ssam_g = (ssam_kg * 1000.0 / ssam_sales) if ssam_sales > 0 else float("nan")
+            ssam_pct = (ssam_g / 200.0 * 100.0) if pd.notna(ssam_g) else float("nan")
+            answer_rows.append(
+                {
+                    "묶음": "쌈스테이크",
+                    "차트레이블": "쌈스테이크\n(고기 1접시)",
+                    "매입 단위": "황소축산 1kg",
+                    "26주판매": ssam_sales,
+                    "26주매입": f"{ssam_kg:g}kg",
+                    "데이터": f"{round(ssam_g)}g",
+                    "사장님 정답": "200g",
+                    "정답대비(%)": round(ssam_pct, 1),
+                    "차이(%)": round(ssam_pct - 100.0, 1),
+                    "8주평균": None,
+                    "12주평균": None,
+                    "막대라벨": f"{round(ssam_g)}g / 200g",
+                }
+            )
 
-            # ── 작업 2: 사장님 정답 비교표 출력 ──
+            # 황소축산 2) 차돌양지쌀국수: quantity 1 = 3kg, 1그릇당 g (정답 120g)
+            chadol_m = ms_df[ms_df["norm_name"].apply(lambda s: "차돌양지쌀국수" in s)]
+            chadol_p = pi_df[
+                pi_df["vendor"].str.contains("황소축산", na=False)
+                & pi_df["norm_name"].apply(lambda s: "차돌양지" in s)
+            ]
+            chadol_sales = int(chadol_m["quantity"].sum())
+            chadol_kg = float(chadol_p["quantity"].sum()) * 3.0
+            chadol_g = (chadol_kg * 1000.0 / chadol_sales) if chadol_sales > 0 else float("nan")
+            chadol_pct = (chadol_g / 120.0 * 100.0) if pd.notna(chadol_g) else float("nan")
+            answer_rows.append(
+                {
+                    "묶음": "차돌양지쌀국수",
+                    "차트레이블": "차돌양지쌀국수\n(고기 1그릇)",
+                    "매입 단위": "황소축산 3kg/회",
+                    "26주판매": chadol_sales,
+                    "26주매입": f"{chadol_kg:g}kg({int(chadol_p['quantity'].sum())}회)",
+                    "데이터": f"{round(chadol_g)}g",
+                    "사장님 정답": "120g",
+                    "정답대비(%)": round(chadol_pct, 1),
+                    "차이(%)": round(chadol_pct - 100.0, 1),
+                    "8주평균": None,
+                    "12주평균": None,
+                    "막대라벨": f"{round(chadol_g)}g / 120g",
+                }
+            )
+
+            print("\n" + "=" * 80)
+            print("[작업 1·3] 6개 재료 정답 비교표 (사장님 정답 = 100%)")
+            print("=" * 80)
             ans_df = pd.DataFrame(answer_rows)
-            print("\n" + "=" * 76)
-            print("[작업 2] 사장님 정답 비교표 (매입 1단위당 판매량)")
-            print("=" * 76)
-            print(ans_df.to_string(index=False))
+            print(
+                ans_df[["묶음", "매입 단위", "26주판매", "26주매입", "데이터", "사장님 정답", "정답대비(%)", "차이(%)"]].to_string(
+                    index=False
+                )
+            )
 
-            # ── 작업 3: PPT용 그래프 생성 ──
-            make_ppt_chart(answer_rows, PPT_CHART_PATH)
-            print(f"\n[작업 3] PPT용 그래프 저장 완료 -> {PPT_CHART_PATH}")
+            # ── 작업 2: 부재료 참고표 (그래프 없음) ──
+            print("\n" + "=" * 80)
+            print("[작업 2] 부재료 참고표 (정답: 사장님 확인 필요)")
+            print("=" * 80)
+
+            fruit_bingsu_sales = int(ms_df[ms_df["norm_name"].apply(lambda s: "과일빙수" in s)]["quantity"].sum())
+            oreo_bingsu_sales = int(ms_df[ms_df["norm_name"].apply(lambda s: "오레오빙수" in s)]["quantity"].sum())
+            clam_sales = int(
+                ms_df[ms_df["norm_name"].apply(lambda s: s in ("조개탕", "조개짬뽕탕") or "조개탕" in s or "조개짬뽕탕" in s)][
+                    "quantity"
+                ].sum()
+            )
+            eomuk_sales = int(ms_df[ms_df["norm_name"].apply(lambda s: "모듬어묵탕" in s)]["quantity"].sum())
+            mandu_jeon_sales = int(ms_df[ms_df["norm_name"].apply(lambda s: "만두유부전골" in s)]["quantity"].sum())
+            other_mandu_menus = (
+                ms_df[ms_df["norm_name"].apply(lambda s: "만두" in s and "만두유부전골" not in s)]["name"].unique().tolist()
+            )
+            mandu_shared_note = f"다른 메뉴 공용 가능({', '.join(other_mandu_menus)})" if other_mandu_menus else ""
+
+            sub_specs: List[Tuple[str, str, int, Callable[[pd.Series], bool], str]] = [
+                # 과일빙수 부재료
+                ("과일빙수", "냉동딸기", fruit_bingsu_sales, lambda r: "딸기" in r["norm_name"], ""),
+                ("과일빙수", "냉동망고", fruit_bingsu_sales, lambda r: "망고" in r["norm_name"], ""),
+                ("과일빙수", "냉동블루베리", fruit_bingsu_sales, lambda r: "블루베리" in r["norm_name"], ""),
+                (
+                    "과일빙수",
+                    "후르츠칵테일",
+                    fruit_bingsu_sales,
+                    lambda r: "후르츠칵테일" in r["norm_name"] or "칵테일" in r["norm_name"],
+                    "",
+                ),
+                ("과일빙수", "키위", fruit_bingsu_sales, lambda r: "키위" in r["norm_name"], ""),
+                ("과일빙수", "베트남연유", fruit_bingsu_sales, lambda r: "연유" in r["norm_name"], "과일빙수 부재료"),
+                # 오레오빙수 부재료
+                ("오레오빙수", "오레오오즈", oreo_bingsu_sales, lambda r: "오레오" in r["norm_name"], ""),
+                (
+                    "오레오빙수",
+                    "쵸코시럽",
+                    oreo_bingsu_sales,
+                    lambda r: "초코시럽" in r["norm_name"] or "쵸코시럽" in r["norm_name"],
+                    "다른 메뉴 공용 가능",
+                ),
+                # 조개탕·조개짬뽕탕
+                ("조개탕+조개짬뽕탕", "바지락", clam_sales, lambda r: "바지락" in r["norm_name"], ""),
+                (
+                    "조개탕+조개짬뽕탕",
+                    "생합(백합)",
+                    clam_sales,
+                    lambda r: "생합" in r["norm_name"] or "백합" in r["norm_name"],
+                    "",
+                ),
+                # 모듬어묵탕
+                (
+                    "모듬어묵탕",
+                    "환공어묵",
+                    eomuk_sales,
+                    lambda r: ("어묵" in r["norm_name"]) and ("환공" in r["norm_name"] or "환공" in r["norm_vendor"]),
+                    "",
+                ),
+                (
+                    "모듬어묵탕(타거래처)",
+                    "기타 어묵",
+                    eomuk_sales,
+                    lambda r: ("어묵" in r["norm_name"]) and not ("환공" in r["norm_name"] or "환공" in r["norm_vendor"]),
+                    "환공 외 별도 표시",
+                ),
+                # 만두유부전골
+                ("만두유부전골", "김치만두", mandu_jeon_sales, lambda r: "김치만두" in r["norm_name"], mandu_shared_note),
+                ("만두유부전골", "고기만두", mandu_jeon_sales, lambda r: "고기만두" in r["norm_name"], mandu_shared_note),
+                ("만두유부전골", "유부", mandu_jeon_sales, lambda r: "유부" in r["norm_name"], ""),
+            ]
+
+            sub_rows: List[Dict] = []
+            sub_match_details: List[str] = []
+            for menu_grp, ing_name, m_sales, row_pred, extra_note in sub_specs:
+                sub = pi_df[pi_df.apply(row_pred, axis=1)].copy()
+                cnt = len(sub)
+                qty_sum = float(sub["quantity"].sum()) if cnt else 0.0
+                raw_vals = sorted(sub["quantity_raw"].unique().tolist())[:5] if cnt else []
+                hints = sorted(
+                    {
+                        parse_pack_hint(nm, qr, u)
+                        for nm, qr, u in zip(sub["name"], sub["quantity_raw"], sub["unit"])
+                    }
+                ) if cnt else []
+
+                sub["unit_kg"] = (
+                    [parse_kg_per_unit(nm, qr, u) for nm, qr, u in zip(sub["name"], sub["quantity_raw"], sub["unit"])]
+                    if cnt
+                    else []
+                )
+                kg_sub = sub[sub["unit_kg"].notna()] if cnt else pd.DataFrame()
+                kg_total = float((kg_sub["unit_kg"] * kg_sub["quantity"]).sum()) if not kg_sub.empty else 0.0
+
+                notes = []
+                if cnt < 5:
+                    notes.append("데이터 부족")
+                if extra_note:
+                    notes.append(extra_note)
+
+                if cnt == 0:
+                    per_str = "-"
+                elif kg_total > 0 and len(kg_sub) == cnt:
+                    per_str = f"1kg당 {m_sales / kg_total:.1f}개 (1단위당 {m_sales / qty_sum:.1f}개)"
+                elif qty_sum > 0:
+                    per_str = f"1단위당 {m_sales / qty_sum:.1f}개"
+                else:
+                    per_str = "-"
+
+                sub_rows.append(
+                    {
+                        "메뉴묶음": f"{menu_grp}({m_sales})",
+                        "부재료": ing_name,
+                        "매입건수": cnt,
+                        "수량합": round(qty_sum, 1),
+                        "용량/raw": f"{'/'.join(hints)} | raw:{raw_vals}" if cnt else "-",
+                        "1단위(kg)당 판매": per_str,
+                        "정답": "사장님 확인 필요",
+                        "비고": ", ".join(notes),
+                    }
+                )
+                if cnt > 0:
+                    pairs = (
+                        sub.groupby(["name", "vendor"])["quantity"]
+                        .agg(["count", "sum"])
+                        .reset_index()
+                    )
+                    p_str = ", ".join(
+                        f"{r['name']} [{r['vendor']}] ({int(r['count'])}건/{r['sum']:g})"
+                        for _, r in pairs.iterrows()
+                    )
+                    sub_match_details.append(f"  - {menu_grp} / {ing_name}: {p_str}")
+
+            sub_df = pd.DataFrame(sub_rows)
+            print(sub_df.to_string(index=False))
+            sub_df.to_csv(CSV_OUT_DIR / "sub_ingredients_6m4.csv", index=False, encoding="utf-8-sig")
+
+            print("\n[부재료 매칭 품목명·거래처 상세]")
+            for ln in sub_match_details:
+                print(ln)
+
+            # ── 작업 3: 6개 재료 정답 비교 그래프 생성 ──
+            make_ppt_chart_6items(answer_rows, PPT_CHART_PATH)
+            print(f"\n[작업 3] 6개 재료 PPT 그래프 저장 완료 -> {PPT_CHART_PATH}")
 
 
 if __name__ == "__main__":
