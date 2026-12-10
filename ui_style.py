@@ -41,13 +41,23 @@ def apply_style() -> None:
         /* 앱처럼 보이도록 기본 헤더·메뉴·Deploy·푸터·사이드바 열기 버튼(») 숨김 */
         #MainMenu { display: none !important; }
         footer { display: none !important; }
-        [data-testid="stHeader"] {
+        [data-testid="stHeader"],
+        [data-testid="stDecoration"],
+        [data-testid="stToolbar"] {
             display: none !important;
             height: 0 !important;
             min-height: 0 !important;
         }
         [data-testid="stDeployButton"], .stAppDeployButton { display: none !important; }
         [data-testid="collapsedControl"], [data-testid="stSidebarCollapsedControl"] { display: none !important; }
+
+        /* 제목 위 보이지 않는 <style> 주입·높이 0 iframe 컨테이너와 세로 gap 제거 */
+        [data-testid="stElementContainer"]:has(> [data-testid="stMarkdown"] style),
+        [data-testid="stElementContainer"]:has(iframe[height="0"]) {
+            display: none !important;
+            margin: 0 !important;
+            padding: 0 !important;
+        }
 
         /* 상단 여백 축소: Streamlit 메인 컨테이너 기본 padding-top 제거 (~12px 유지) */
         [data-testid="stAppViewContainer"], .stMain {

@@ -309,11 +309,16 @@ def _render_header(
             unsafe_allow_html=True,
         )
     else:
+        # 홈 화면은 제목 아래 매장명이 이미 표시되므로 실제 매장(store) 초록 배지는 숨김
+        # (데모 모드·DB 대체·실패 시연 중일 때만 상태 알림 배지 표시)
+        home_badge = "" if active_mode == "store" else badge_html
+        badges_inner = f"{home_badge}{fault_badge}"
+        badges_block = f'<div class="header-badges">{badges_inner}</div>' if badges_inner else ""
         st.markdown(
             f'<div class="app-header">'
             f'<div><div class="app-title">🍺 사장님 AI 비서실</div>'
             f'<div class="app-store">{safe_store}</div></div>'
-            f'<div class="header-badges">{badge_html}{fault_badge}</div>'
+            f"{badges_block}"
             f"</div>",
             unsafe_allow_html=True,
         )
