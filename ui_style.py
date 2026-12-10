@@ -71,6 +71,7 @@ def apply_style() -> None:
 
         /* 데스크톱 본문 최대 폭 720px 가운데 정렬 + 상단 여백 12px + 하단 고정 메뉴 여백(90px+) */
         .block-container {
+            position: relative !important;
             max-width: 720px !important;
             padding-top: 12px !important;
             padding-bottom: 96px !important;
@@ -79,29 +80,17 @@ def apply_style() -> None:
             margin: 0 auto !important;
         }
 
-        /* 상단 헤더 바 (좌 제목 / 우 작은 ⚙️ 또는 ← 홈 버튼 — 모바일 1줄 유지) */
-        .st-key-top_header_bar {
-            margin-bottom: 10px !important;
-        }
-        .st-key-top_header_bar [data-testid="stHorizontalBlock"] {
-            flex-wrap: nowrap !important;
-            align-items: center !important;
-            gap: 8px !important;
-        }
-        .st-key-top_header_bar [data-testid="stColumn"]:first-child {
-            flex: 1 1 auto !important;
-            min-width: 0 !important;
+        /* 우측 상단 설정(⚙️) / ← 홈 버튼 (절대 위치: 제목 줄과 겹치지 않음, 세로 gap 없음) */
+        .st-key-hdr_gear {
+            position: absolute !important;
+            top: 12px !important;
+            right: 16px !important;
             width: auto !important;
+            z-index: 900 !important;
+            margin: 0 !important;
+            padding: 0 !important;
         }
-        .st-key-top_header_bar [data-testid="stColumn"]:last-child {
-            flex: 0 0 auto !important;
-            width: auto !important;
-            min-width: 40px !important;
-        }
-        .st-key-top_header_bar .app-header {
-            margin-bottom: 0 !important;
-        }
-        .st-key-top_header_bar .stButton > button {
+        .st-key-hdr_gear .stButton > button {
             min-width: 40px !important;
             width: auto !important;
             height: 36px !important;
@@ -112,7 +101,7 @@ def apply_style() -> None:
             border-radius: 10px !important;
         }
 
-        /* 상단 헤더 (데스크톱: 좌 제목 / 우 배지) */
+        /* 상단 헤더 (전체 너비, 우측 ⚙️ 버튼 자리 확보) */
         .app-header {
             display: flex;
             align-items: center;
@@ -120,6 +109,10 @@ def apply_style() -> None:
             flex-wrap: wrap;
             gap: 8px;
             margin-bottom: 14px;
+            padding-right: 52px;
+        }
+        .app-header.has-home-btn {
+            padding-right: 76px;
         }
         .app-title {
             font-size: 22px;
@@ -128,6 +121,7 @@ def apply_style() -> None:
             letter-spacing: -0.02em;
             margin: 0;
             line-height: 1.25;
+            white-space: nowrap;
         }
         .app-store {
             font-size: 13px;
@@ -383,14 +377,20 @@ def apply_style() -> None:
                 padding-left: 12px !important;
                 padding-right: 12px !important;
             }
+            .st-key-hdr_gear {
+                top: 10px !important;
+                right: 12px !important;
+            }
             .app-header {
                 flex-direction: column;
                 align-items: flex-start;
                 gap: 6px;
                 margin-bottom: 10px;
+                padding-right: 52px;
             }
             .app-title {
-                font-size: 22px !important;
+                font-size: 20px !important;
+                white-space: nowrap !important;
             }
             .app-store {
                 font-size: 13px !important;
