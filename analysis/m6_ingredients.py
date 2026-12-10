@@ -105,6 +105,10 @@ def _cv(series: pd.Series) -> float:
     return float(v.std(ddof=1) / v.mean())
 
 
+from matplotlib.lines import Line2D
+from matplotlib.patches import Patch
+
+
 def make_ppt_chart_6items(rows: List[Dict], out_path: Path) -> None:
     """PPT용 16:9 가로 막대 그래프 — 6개 재료 '사장님 정답 = 100%' 통일 (금액 미포함)."""
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -114,14 +118,14 @@ def make_ppt_chart_6items(rows: List[Dict], out_path: Path) -> None:
     bar_texts = [r["막대라벨"] for r in rows]
 
     y = np.arange(len(labels))
-    bar_colors = ["#1B2A41" if p >= 95.0 else "#B8892F" for p in pcts]
+    bar_colors = ["#1B2A41" if abs(p - 100.0) <= 2.0 else "#B8892F" for p in pcts]
 
     fig, ax = plt.subplots(figsize=(12.8, 7.2))
     fig.patch.set_facecolor("#FAF7F2")
     ax.set_facecolor("#FFFFFF")
 
     bars = ax.barh(y, pcts, height=0.56, color=bar_colors, edgecolor="none", zorder=3)
-    ax.axvline(100.0, color="#C0392B", linestyle="--", linewidth=2.0, zorder=4, label="사장님 정답 (100%)")
+    ax.axvline(100.0, color="#C0392B", linestyle="--", linewidth=2.0, zorder=4)
 
     ax.set_yticks(y)
     ax.set_yticklabels(labels, fontsize=14, fontweight="bold", color="#1B2A41")
@@ -154,18 +158,25 @@ def make_ppt_chart_6items(rows: List[Dict], out_path: Path) -> None:
         fontsize=17.5,
         fontweight="bold",
         color="#1B2A41",
-        y=0.955,
+        y=0.96,
     )
     ax.set_title(
         "100%보다 낮은 만큼 = 손질 로스·시식·남은 재고  (최근 26주 누적 기준)",
-        fontsize=12.5,
+        fontsize=12.2,
         color="#6B7280",
-        pad=14,
+        pad=32,
     )
+    legend_handles = [
+        Patch(facecolor="#1B2A41", edgecolor="none", label="정답과 거의 같음(±2%)"),
+        Patch(facecolor="#B8892F", edgecolor="none", label="정답보다 적음 = 로스·시식·남은 재고"),
+        Line2D([0], [0], color="#C0392B", linestyle="--", linewidth=2.0, label="사장님 정답 (100%)"),
+    ]
     ax.legend(
-        loc="upper right",
-        bbox_to_anchor=(1.0, 1.095),
-        fontsize=12,
+        handles=legend_handles,
+        loc="upper center",
+        bbox_to_anchor=(0.5, 1.075),
+        ncol=3,
+        fontsize=11,
         frameon=True,
         facecolor="#FAF7F2",
         edgecolor="#E5DFD3",
@@ -606,9 +617,9 @@ def main() -> None:
             )
             print(costco_agg.to_string(index=False))
 
-            # ── 6-M5 작업 2: 감자튀김 (표 A, B, C + 매칭 전체 목록) ──
+            # ── 6-M6: 감자튀김 기간 맞춤 (2026-10-05 ~ 2026-12-04) + 사장님 정답 비교 ──
             print("\n" + "=" * 80)
-            print("[6-M5 작업 2] 감자튀김 분석 (표 A·B·C, 정답: 사장님 확인 필요)")
+            print("[6-M6] 감자튀김 분석 (기간: 2026-10-05 ~ 2026-12-04, 표 A·B·C)")
             print("=" * 80)
             fries_kws = (
                 "슈스트링",
@@ -625,26 +636,30 @@ def main() -> None:
                 "tater",
                 "fries",
             )
+            fries_start = pd.Timestamp("2026-10-05")
             fries_df = pi_df[
-                pi_df["norm_name"].apply(
+                (pi_df["date"] >= fries_start)
+                & pi_df["norm_name"].apply(
                     lambda s: any(k in s for k in fries_kws)
                     and ("전분" not in s)
                     and s not in ("p감자", "감자k")
                 )
             ].copy()
 
-            fries_menu_sales = int(ms_df[ms_df["norm_name"].apply(lambda s: "감자튀김" in s)]["quantity"].sum())
+            ms_fries_win = ms_df[ms_df["date"] >= fries_start]
+            fries_menu_sales = int(ms_fries_win[ms_fries_win["norm_name"].apply(lambda s: "감자튀김" in s)]["quantity"].sum())
             bone_chk_sales = int(
-                ms_df[
-                    ms_df["norm_name"].apply(
+                ms_fries_win[
+                    ms_fries_win["norm_name"].apply(
                         lambda s: ("치킨" in s or "반반" in s) and not any(x in s for x in ("순살", "피자", "폴드"))
                     )
                 ]["quantity"].sum()
             )
-            sausage_m = ms_df[ms_df["norm_name"].apply(lambda s: "소세지" in s or "소시지" in s)]
+            sausage_m = ms_fries_win[ms_fries_win["norm_name"].apply(lambda s: "모듬소세지" in s or "모듬소시지" in s)]
             sausage_sales = int(sausage_m["quantity"].sum())
             print(
-                f"  - 판매 수 (26주): 모듬감자튀김={fries_menu_sales}개, 뼈 치킨 4종={bone_chk_sales}개, "
+                f"  - 기간 내 판매 수 ({fries_start.date()} ~ {end_dt.date()}): "
+                f"모듬감자튀김={fries_menu_sales}개, 뼈 치킨 4종={bone_chk_sales}개, "
                 f"모듬소세지={sausage_sales}개 ({sausage_m.groupby('name')['quantity'].sum().to_dict()})"
             )
 
@@ -654,62 +669,71 @@ def main() -> None:
                 fries_df["is_shoestring"] = fries_df["norm_name"].apply(
                     lambda s: "슈스트링" in s or "shoestring" in s
                 )
-                fries_df["unit_kg"] = [
-                    parse_kg_per_unit(nm, qr, u)
-                    for nm, qr, u in zip(fries_df["name"], fries_df["quantity_raw"], fries_df["unit"])
-                ]
+                unit_kgs = []
+                for nm, qr, u, is_shoe in zip(
+                    fries_df["name"], fries_df["quantity_raw"], fries_df["unit"], fries_df["is_shoestring"]
+                ):
+                    uk = parse_kg_per_unit(nm, qr, u)
+                    # 맥케인 슈스트링의 용량 미표기 3건은 2kg 제품으로 환산
+                    if uk is None and is_shoe and ("맥케인" in norm_text(nm)):
+                        uk = 2.0
+                    unit_kgs.append(uk)
+                fries_df["unit_kg"] = unit_kgs
                 fries_df["total_kg"] = np.where(
                     fries_df["unit_kg"].notna(),
                     fries_df["unit_kg"] * fries_df["quantity"],
                     np.nan,
                 )
 
-                print(f"  - 매칭 매입 전체 목록 ({len(fries_df)}건):")
+                print(f"  - 매칭 매입 전체 목록 ({len(fries_df)}건 — 10건 미만으로 그래프 미포함):")
                 for _, r in fries_df.iterrows():
-                    kind = "슈스트링" if r["is_shoestring"] else "기타3종"
+                    kind = "슈스트링" if r["is_shoestring"] else "기타3종(테이터팜 포함)"
                     kg_str = f"{r['total_kg']:.2f}kg (단위 {r['unit_kg']:g}kg)" if pd.notna(r["total_kg"]) else "kg 미상"
                     print(
                         f"    * {r['date'].date()} | {r['vendor']} | {r['name']} | "
                         f"qty={r['quantity']:g} | raw={r['quantity_raw']!r} | {kind} | {kg_str}"
                     )
 
-                other3_known = fries_df[(~fries_df["is_shoestring"]) & fries_df["total_kg"].notna()]
-                other3_unk = fries_df[(~fries_df["is_shoestring"]) & fries_df["total_kg"].isna()]
-                shoe_known = fries_df[fries_df["is_shoestring"] & fries_df["total_kg"].notna()]
-                shoe_unk = fries_df[fries_df["is_shoestring"] & fries_df["total_kg"].isna()]
-
-                kg_other3 = float(other3_known["total_kg"].sum())
-                kg_shoe = float(shoe_known["total_kg"].sum())
+                kg_other3 = float(fries_df[~fries_df["is_shoestring"]]["total_kg"].sum())
+                kg_shoe = float(fries_df[fries_df["is_shoestring"]]["total_kg"].sum())
                 kg_all4 = kg_other3 + kg_shoe
-                shared_denom = fries_menu_sales + bone_chk_sales + sausage_sales
+
+                # 사장님 정답 사용량 (kg)
+                ans_kg_a = fries_menu_sales * 0.300
+                ans_kg_b = fries_menu_sales * 0.100 + bone_chk_sales * 0.120 + sausage_sales * 0.120
+                ans_kg_c = ans_kg_a + ans_kg_b
+
+                pct_a = (kg_other3 / ans_kg_a * 100.0) if ans_kg_a > 0 else float("nan")
+                pct_b = (kg_shoe / ans_kg_b * 100.0) if ans_kg_b > 0 else float("nan")
+                pct_c = (kg_all4 / ans_kg_c * 100.0) if ans_kg_c > 0 else float("nan")
 
                 fries_tables = [
                     {
                         "구분": "표 A (슈스트링 제외 3종)",
-                        "kg합계(확인건수)": f"{kg_other3:.2f}kg ({len(other3_known)}건, 미상 {len(other3_unk)}건)",
-                        "분모(판매수)": f"모듬감자튀김 {fries_menu_sales}개",
-                        "1개(접시)당 g": f"{kg_other3 * 1000 / fries_menu_sales:.1f}g" if (fries_menu_sales and kg_other3 > 0) else "산출불가(kg 미상)",
-                        "정답": "사장님 확인 필요",
-                        "비고": "",
+                        "기간내판매": f"모듬감자튀김 {fries_menu_sales}개",
+                        "정답사용량(kg)": f"{ans_kg_a:.2f}kg (300g×{fries_menu_sales})",
+                        "매입(kg)": f"{kg_other3:.2f}kg ({int((~fries_df['is_shoestring']).sum())}건)",
+                        "정답대비(%)": f"{pct_a:.1f}%",
+                        "1접시당g": f"{kg_other3 * 1000 / fries_menu_sales:.1f}g" if fries_menu_sales else "-",
                     },
                     {
                         "구분": "표 B (슈스트링 공용)",
-                        "kg합계(확인건수)": f"{kg_shoe:.2f}kg ({len(shoe_known)}건, 미상 {len(shoe_unk)}건)",
-                        "분모(판매수)": f"감튀+뼈치킨+소세지 {shared_denom}개",
-                        "1개(접시)당 g": f"{kg_shoe * 1000 / shared_denom:.1f}g" if (shared_denom and kg_shoe > 0) else "산출불가(kg 미상)",
-                        "정답": "사장님 확인 필요",
-                        "비고": "공용 재료",
+                        "기간내판매": f"감튀 {fries_menu_sales} + 뼈치킨 {bone_chk_sales} + 소세지 {sausage_sales}",
+                        "정답사용량(kg)": f"{ans_kg_b:.2f}kg",
+                        "매입(kg)": f"{kg_shoe:.2f}kg ({int(fries_df['is_shoestring'].sum())}건)",
+                        "정답대비(%)": f"{pct_b:.1f}%",
+                        "1접시당g": f"{kg_shoe * 1000 / (fries_menu_sales + bone_chk_sales + sausage_sales):.1f}g",
                     },
                     {
                         "구분": "표 C (참고: 4종 전체)",
-                        "kg합계(확인건수)": f"{kg_all4:.2f}kg ({len(other3_known) + len(shoe_known)}건, 미상 {len(other3_unk) + len(shoe_unk)}건)",
-                        "분모(판매수)": f"모듬감자튀김 {fries_menu_sales}개",
-                        "1개(접시)당 g": f"{kg_all4 * 1000 / fries_menu_sales:.1f}g" if (fries_menu_sales and kg_all4 > 0) else "산출불가(kg 미상)",
-                        "정답": "사장님 확인 필요",
-                        "비고": "공용분 섞여 과대 계산됨",
+                        "기간내판매": f"감튀 {fries_menu_sales} + 뼈치킨 {bone_chk_sales} + 소세지 {sausage_sales}",
+                        "정답사용량(kg)": f"{ans_kg_c:.2f}kg",
+                        "매입(kg)": f"{kg_all4:.2f}kg ({len(fries_df)}건)",
+                        "정답대비(%)": f"{pct_c:.1f}%",
+                        "1접시당g": f"감튀단독기준 {kg_all4 * 1000 / fries_menu_sales:.1f}g" if fries_menu_sales else "-",
                     },
                 ]
-                print("\n  [감자튀김 표 A·B·C]")
+                print("\n  [감자튀김 표 A·B·C (매입 kg ÷ 정답 사용량 kg × 100%)]")
                 print(pd.DataFrame(fries_tables).to_string(index=False))
 
             # ── 작업 3: 6개 재료 정답 비교 그래프 (--chart 옵션 시에만 재생성) ──
