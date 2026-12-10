@@ -736,6 +736,61 @@ def main() -> None:
                 print("\n  [감자튀김 표 A·B·C (매입 kg ÷ 정답 사용량 kg × 100%)]")
                 print(pd.DataFrame(fries_tables).to_string(index=False))
 
+            # ── 6-M6b: 피타브래드 (쌈스테이크 부재료, 정답: 1봉(6개)당 3접시) ──
+            print("\n" + "=" * 80)
+            print("[6-M6b] 피타브래드 분석 (쌈스테이크 부재료, 정답: 1봉 6개 = 3접시)")
+            print("=" * 80)
+            pita_kws = ("피타", "피타브레드", "피타브래드", "pita")
+            pita_df = pi_df[pi_df["norm_name"].apply(lambda s: any(k in s for k in pita_kws))].copy()
+            if pita_df.empty:
+                print("  - 피타브래드: 영수증 없음 (26주 내 매칭 0건)")
+            else:
+                first_pita_dt = pita_df["date"].min()
+                # 매입 기록 시작일이 26주 시작일보다 늦으면 그 날짜부터 기간 맞춤
+                pita_start = first_pita_dt if first_pita_dt > start_dt else start_dt
+                pita_sales_cnt = int(
+                    ms_df[(ms_df["date"] >= pita_start) & ms_df["norm_name"].apply(lambda s: "쌈스테이" in s)][
+                        "quantity"
+                    ].sum()
+                )
+                pita_sales_26w = int(ms_df[ms_df["norm_name"].apply(lambda s: "쌈스테이" in s)]["quantity"].sum())
+                pita_bags = float(pita_df["quantity"].sum())
+                ans_bags = pita_sales_cnt * 2.0 / 6.0
+                pita_pct = (pita_bags / ans_bags * 100.0) if ans_bags > 0 else float("nan")
+                dishes_per_bag = (pita_sales_cnt / pita_bags) if pita_bags > 0 else float("nan")
+
+                print(f"  - 매칭 건수: {len(pita_df)}건 | 기간 맞춤: {pita_start.date()} ~ {end_dt.date()}")
+                print(f"  - 기간 내 쌈스테이크 판매: {pita_sales_cnt}개 (26주 전체: {pita_sales_26w}개)")
+                print(
+                    f"  - 매입 합계: {pita_bags:g}봉 | 정답 필요 봉수: {ans_bags:.2f}봉 (판매×2÷6) | "
+                    f"정답 대비: {pita_pct:.1f}% | 1봉당 판매: {dishes_per_bag:.2f}접시 (정답 3접시)"
+                )
+                print("  - 매칭 전체 목록 (날짜 / 거래처 / 품목명 / quantity / quantity_raw):")
+                for _, r in pita_df.iterrows():
+                    print(
+                        f"    * {r['date'].date()} | {r['vendor']} | {r['name']} | "
+                        f"qty={r['quantity']:g} | raw={r['quantity_raw']!r}"
+                    )
+
+                if len(pita_df) >= 10 and pd.notna(dishes_per_bag):
+                    yield_pct = dishes_per_bag / 3.0 * 100.0
+                    answer_rows.append(
+                        {
+                            "묶음": "피타브래드",
+                            "차트레이블": "피타브래드\n(1봉 6개)",
+                            "매입 단위": "피타브래드 1봉",
+                            "26주판매": pita_sales_cnt,
+                            "26주매입": f"{pita_bags:g}봉",
+                            "데이터": f"{dishes_per_bag:.2f}접시",
+                            "사장님 정답": "3접시",
+                            "정답대비(%)": round(yield_pct, 1),
+                            "차이(%)": round(yield_pct - 100.0, 1),
+                            "8주평균": None,
+                            "12주평균": None,
+                            "막대라벨": f"{dishes_per_bag:.2f}접시 / 3접시",
+                        }
+                    )
+
             # ── 작업 3: 6개 재료 정답 비교 그래프 (--chart 옵션 시에만 재생성) ──
             if "--chart" in sys.argv:
                 make_ppt_chart_6items(answer_rows, PPT_CHART_PATH)
