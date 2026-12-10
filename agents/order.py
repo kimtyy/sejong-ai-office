@@ -1044,7 +1044,8 @@ def order_fallback(req: dict, err: str) -> AgentResult:
             continue
 
         max_qty = int(spec.get("max_qty", 0))
-        base_qty = int(spec.get("typical") or max(1, round(max_qty * 0.5)) or 1)
+        typ_low_fb, _ = _parse_typical_range(spec.get("typical"))
+        base_qty = typ_low_fb or max(1, round(max_qty * 0.5)) or 1
         qty = max(1, round(base_qty * k))
         if max_qty > 0:
             qty = min(qty, max_qty)

@@ -118,9 +118,20 @@ def safe_execute(
     # 재시도 모두 실패 시 폴백 함수 실행
     if fallback:
         log(f"🔁 {agent_name}: 폴백 실행")
-        res = fallback(request, last_error)
-        res.used_fallback = True
-        return res
+        try:
+            res = fallback(request, last_error)
+            res.used_fallback = True
+            return res
+        except Exception as fe:  # noqa: BLE001
+            fb_error = f"{type(fe).__name__}: {fe}"
+            log(f"⚠️ {agent_name}: 폴백도 실패 ({fb_error[:80]})")
+            return AgentResult(
+                agent=agent_name,
+                success=False,
+                message="작업 실패 (폴백 포함)",
+                error=f"{last_error} / 폴백: {fb_error}",
+                used_fallback=True,
+            )
 
     return AgentResult(
         agent=agent_name,
