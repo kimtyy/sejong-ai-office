@@ -300,28 +300,41 @@ def _render_header(
         else ""
     )
 
-    if compact_title:
-        st.markdown(
-            f'<div class="app-header compact">'
-            f'<div class="app-title">{html.escape(compact_title)}</div>'
-            f'<div class="header-badges">{badge_html}{fault_badge}</div>'
-            f"</div>",
-            unsafe_allow_html=True,
-        )
-    else:
-        # 홈 화면은 제목 아래 매장명이 이미 표시되므로 실제 매장(store) 초록 배지는 숨김
-        # (데모 모드·DB 대체·실패 시연 중일 때만 상태 알림 배지 표시)
-        home_badge = "" if active_mode == "store" else badge_html
-        badges_inner = f"{home_badge}{fault_badge}"
-        badges_block = f'<div class="header-badges">{badges_inner}</div>' if badges_inner else ""
-        st.markdown(
-            f'<div class="app-header">'
-            f'<div><div class="app-title">🍺 사장님 AI 비서실</div>'
-            f'<div class="app-store">{safe_store}</div></div>'
-            f"{badges_block}"
-            f"</div>",
-            unsafe_allow_html=True,
-        )
+    cur_page = st.session_state.get("page", "home")
+    with st.container(key="top_header_bar"):
+        c_title, c_action = st.columns([8, 1], vertical_alignment="center")
+        with c_title:
+            if compact_title:
+                st.markdown(
+                    f'<div class="app-header compact">'
+                    f'<div class="app-title">{html.escape(compact_title)}</div>'
+                    f'<div class="header-badges">{badge_html}{fault_badge}</div>'
+                    f"</div>",
+                    unsafe_allow_html=True,
+                )
+            else:
+                # 홈 화면은 제목 아래 매장명이 이미 표시되므로 실제 매장(store) 초록 배지는 숨김
+                # (데모 모드·DB 대체·실패 시연 중일 때만 상태 알림 배지 표시)
+                home_badge = "" if active_mode == "store" else badge_html
+                badges_inner = f"{home_badge}{fault_badge}"
+                badges_block = f'<div class="header-badges">{badges_inner}</div>' if badges_inner else ""
+                st.markdown(
+                    f'<div class="app-header">'
+                    f'<div><div class="app-title">🍺 사장님 AI 비서실</div>'
+                    f'<div class="app-store">{safe_store}</div></div>'
+                    f"{badges_block}"
+                    f"</div>",
+                    unsafe_allow_html=True,
+                )
+        with c_action:
+            if cur_page == "settings":
+                if st.button("← 홈", key="hdr_home_btn"):
+                    st.session_state["page"] = "home"
+                    st.rerun()
+            else:
+                if st.button("⚙️", key=f"hdr_settings_btn_{cur_page}", help="설정으로 이동"):
+                    st.session_state["page"] = "settings"
+                    st.rerun()
 
 
 # 매장 선택 상태 초기화 및 매 실행마다 모드 오버라이드 동기화

@@ -79,6 +79,39 @@ def apply_style() -> None:
             margin: 0 auto !important;
         }
 
+        /* 상단 헤더 바 (좌 제목 / 우 작은 ⚙️ 또는 ← 홈 버튼 — 모바일 1줄 유지) */
+        .st-key-top_header_bar {
+            margin-bottom: 10px !important;
+        }
+        .st-key-top_header_bar [data-testid="stHorizontalBlock"] {
+            flex-wrap: nowrap !important;
+            align-items: center !important;
+            gap: 8px !important;
+        }
+        .st-key-top_header_bar [data-testid="stColumn"]:first-child {
+            flex: 1 1 auto !important;
+            min-width: 0 !important;
+            width: auto !important;
+        }
+        .st-key-top_header_bar [data-testid="stColumn"]:last-child {
+            flex: 0 0 auto !important;
+            width: auto !important;
+            min-width: 40px !important;
+        }
+        .st-key-top_header_bar .app-header {
+            margin-bottom: 0 !important;
+        }
+        .st-key-top_header_bar .stButton > button {
+            min-width: 40px !important;
+            width: auto !important;
+            height: 36px !important;
+            padding: 0 10px !important;
+            font-size: 14px !important;
+            line-height: 1 !important;
+            white-space: nowrap !important;
+            border-radius: 10px !important;
+        }
+
         /* 상단 헤더 (데스크톱: 좌 제목 / 우 배지) */
         .app-header {
             display: flex;
