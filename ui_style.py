@@ -41,14 +41,28 @@ def apply_style() -> None:
         /* 앱처럼 보이도록 기본 헤더·메뉴·Deploy·푸터·사이드바 열기 버튼(») 숨김 */
         #MainMenu { display: none !important; }
         footer { display: none !important; }
-        [data-testid="stHeader"] { display: none !important; }
+        [data-testid="stHeader"] {
+            display: none !important;
+            height: 0 !important;
+            min-height: 0 !important;
+        }
         [data-testid="stDeployButton"], .stAppDeployButton { display: none !important; }
         [data-testid="collapsedControl"], [data-testid="stSidebarCollapsedControl"] { display: none !important; }
 
-        /* 데스크톱 본문 최대 폭 720px 가운데 정렬 + 상단 잘림 방지 + 하단 고정 메뉴 여백(90px+) */
+        /* 상단 여백 축소: Streamlit 메인 컨테이너 기본 padding-top 제거 (~12px 유지) */
+        [data-testid="stAppViewContainer"], .stMain {
+            padding-top: 0 !important;
+            margin-top: 0 !important;
+        }
+        [data-testid="stMainBlockContainer"], .stMainBlockContainer {
+            padding-top: 12px !important;
+            margin-top: 0 !important;
+        }
+
+        /* 데스크톱 본문 최대 폭 720px 가운데 정렬 + 상단 여백 12px + 하단 고정 메뉴 여백(90px+) */
         .block-container {
             max-width: 720px !important;
-            padding-top: 2rem !important;
+            padding-top: 12px !important;
             padding-bottom: 96px !important;
             padding-left: 1.2rem !important;
             padding-right: 1.2rem !important;
@@ -264,7 +278,7 @@ def apply_style() -> None:
         .stButton > button[kind="primary"] {
             background-color: var(--navy) !important;
             color: #FFFFFF !important;
-            border-color: var(--navy) !important;
+            border: 1.5px solid var(--gold) !important;
         }
 
         /* 하단 고정 네비게이션 바 (모바일 앱 스타일) */
@@ -319,8 +333,9 @@ def apply_style() -> None:
 
         /* 모바일 최적화 (640px 이하) */
         @media (max-width: 640px) {
+            [data-testid="stMainBlockContainer"], .stMainBlockContainer,
             .block-container {
-                padding-top: 1.15rem !important;
+                padding-top: 12px !important;
                 padding-bottom: 96px !important;
                 padding-left: 12px !important;
                 padding-right: 12px !important;

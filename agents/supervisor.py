@@ -110,13 +110,22 @@ def supervisor_plan_rule(query: str) -> TaskPlan:
     return TaskPlan(reasoning="(규칙 기반 폴백) 요청 키워드로 에이전트를 선택", tasks=tasks)
 
 
-def apply_plan_guardrails(plan: TaskPlan) -> TaskPlan:
-    """코드 가드레일: 미등록 에이전트 제거, 중복 제거, 최대 5개 제한, 의존 순서 재정렬."""
+def apply_plan_guardrails(plan: TaskPlan, query: str = "") -> TaskPlan:
+    """코드 가드레일: 미등록 에이전트 제거, 중복 제거, 최대 5개 제한, 주말 준비 시 이미지 제외, 의존 순서 재정렬."""
+    q = str(query or "")
+    skip_weekend_image = (
+        "주말" in q
+        and "준비" in q
+        and not any(k in q for k in ("포스터", "이미지", "사진", "홍보물"))
+    )
     seen = set()
     cleaned: List[Task] = []
     for t in plan.tasks:
         if t.agent not in REGISTRY:
             log(f"⚠️ Supervisor 가드레일: 미등록 에이전트 제거 ({t.agent})")
+            continue
+        if skip_weekend_image and t.agent == "image":
+            log("ℹ️ Supervisor 가드레일: 주말 준비 요약 모드 — 이미지 생성 생략")
             continue
         if t.agent in seen:
             continue
@@ -212,7 +221,7 @@ def node_supervisor(state: OfficeState) -> OfficeState:
         log(f"⚠️ Supervisor: AI 계획 실패 → 규칙 기반 계획으로 대체 ({type(e).__name__})")
         plan = supervisor_plan_rule(q)
 
-    plan = apply_plan_guardrails(plan)
+    plan = apply_plan_guardrails(plan, query=q)
     log(f"📋 계획: {[t.agent for t in plan.tasks]} | 근거: {plan.reasoning[:60]}")
     return {"plan": plan.model_dump(), "results": {}, "step": 0}
 
@@ -378,9 +387,14 @@ def _get_cost_ratio_60d() -> Optional[float]:
     return round(float(mat_sum) / float(sales_sum) * 100, 1)
 
 
-def _sanitize_summary(text: str, failed_agents: Optional[set] = None) -> str:
-    """코드 안전장치: '완료' 포함 문장을 제거하고, 실패·폴백 에이전트 관련 금지 키워드 문장도 제거한다."""
+def _sanitize_summary(
+    text: str,
+    failed_agents: Optional[set] = None,
+    unexecuted_agents: Optional[set] = None,
+) -> str:
+    """코드 안전장치: '완료' 포함 문장, 실패·폴백 및 미실행 에이전트 관련 키워드 문장을 제거한다."""
     failed = failed_agents or set()
+    blocked = failed | (unexecuted_agents or set())
     raw_sentences = re.split(r"(?<=[.!?])\s+|\n+", text.strip())
     kept: List[str] = []
     for s in raw_sentences:
@@ -391,11 +405,11 @@ def _sanitize_summary(text: str, failed_agents: Optional[set] = None) -> str:
             continue
         if failed and "성공" in s:
             continue
-        if "image" in failed and ("포스터" in s or "이미지" in s):
+        if "image" in blocked and ("포스터" in s or "이미지" in s):
             continue
-        if "order" in failed and "발주" in s:
+        if "order" in blocked and "발주" in s:
             continue
-        if "content" in failed and "홍보" in s:
+        if "content" in blocked and "홍보" in s:
             continue
         kept.append(s)
     return "\n".join(kept).strip()
@@ -570,6 +584,7 @@ def node_reporter(state: OfficeState) -> OfficeState:
     }
     succeeded_agent_keys = [k for k in summary_facts if k != "events"]
 
+    unexecuted_agents = set(REGISTRY.keys()) - set(results.keys())
     if not succeeded_agent_keys:
         # 모든 에이전트가 실패·폴백이면 상단 경고 카드만 보여주고 AI 요약은 생략
         ai_summary = ""
@@ -579,7 +594,7 @@ def node_reporter(state: OfficeState) -> OfficeState:
 아래 [사실 목록]을 바탕으로 사장님께 무엇을 준비했는지 보고하는 2문장 이내(80자 이내)의 짧은 한국어 보고를 작성하세요.
 
 [엄격한 작성 규칙]
-1. 반드시 사장님에게 하는 보고체("~을 제안드리고 ~를 준비했어요")로 최대 2문장, 80자 이내로 쓰세요.
+1. 실행된 작업만 보고하는 보고체로 최대 2문장, 80자 이내로 쓰세요.
 2. 손님용 홍보 문구·인스타 문구·광고 카피를 요약에 옮겨 쓰지 마세요.
 3. '완료'라는 단어 자체를 절대 쓰지 마세요.
 4. 실패하거나 폴백된 작업은 위 경고 카드에 표시되므로 요약에서 절대 언급하지 마세요.
@@ -590,7 +605,17 @@ def node_reporter(state: OfficeState) -> OfficeState:
 
 [사장님 요청] {state['query']}
 [사실 목록] {json.dumps(summary_facts, ensure_ascii=False)}"""
-            ai_summary = _sanitize_summary(ask_llm(prompt), failed_agents=failed_agents)
+            ai_summary = _sanitize_summary(
+                ask_llm(prompt),
+                failed_agents=failed_agents,
+                unexecuted_agents=unexecuted_agents,
+            )
+            if not ai_summary and "sales" in facts and "sales" not in failed_agents:
+                sf = facts["sales"]
+                ai_summary = (
+                    f"최근 1주 매출 {sf.get('최근 1주 매출')}(전주 대비 {sf.get('전주 대비 증감률')}), "
+                    f"{sf.get('이동평균선 신호')} 흐름입니다."
+                )
         except Exception as e:  # noqa: BLE001
             log(f"⚠️ Reporter: AI 요약 실패 → 단순 결과 목록으로 대체 ({type(e).__name__})")
             ai_summary = "\n".join(

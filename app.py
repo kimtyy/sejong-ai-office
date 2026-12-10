@@ -240,7 +240,8 @@ def _compute_kpi_summary(daily: pd.DataFrame, purchases: pd.DataFrame, liquor: p
         if c30 is not None and c60 is not None:
             out["cost_diff_pp"] = round(c30 - c60, 1)
 
-    out["next_order_label"] = next_order_info(today_kst())["label"]
+    out["next_order"] = next_order_info(today_kst())
+    out["next_order_label"] = out["next_order"]["label"]
 
     if not liquor.empty:
         by_date = liquor.groupby("date")["amount"].sum().sort_index()
@@ -372,8 +373,11 @@ if page == "home":
     else:
         v2, s2, s2_gold = "-", "-", False
 
-    v3 = kpi["next_order_label"]
-    s3 = f"지난 {kpi['last_order_man']:,.1f}만" if kpi["last_order_man"] is not None else "내역 없음"
+    no_info = kpi["next_order"]
+    v3 = "오늘" if no_info["days"] == 0 else f"D-{no_info['days']}"
+    when_str = f"{weekday_ko(no_info['weekday'])}({no_info['time_label']})"
+    last_str = f"지난 {kpi['last_order_man']:,.1f}만" if kpi["last_order_man"] is not None else "내역 없음"
+    s3 = f"{when_str} · {last_str}"
 
     render_kpi_grid(
         [
@@ -383,19 +387,38 @@ if page == "home":
         ]
     )
 
-    # 빠른 요청 2×2
+    def _set_active_quick(kind_id: str) -> None:
+        st.session_state["active_quick"] = kind_id
+
+    # 빠른 요청 2×2 (마지막 누른 버튼 강조 유지)
     quick_buttons = [
-        ("📦 발주 준비", f"내일 {supplier_name} 발주 준비해줘"),
-        ("🎉 주말 준비", "이번 주말 장사 준비 좀 해줘"),
-        ("🖼️ 포스터", "이번 주 홍보 포스터 만들어줘"),
-        ("📈 매출 점검", "매출 어때?"),
+        ("order", "📦 발주 준비", f"내일 {supplier_name} 발주 준비해줘"),
+        ("weekend", "🎉 주말 준비", "이번 주말 장사 준비 좀 해줘"),
+        ("poster", "🖼️ 포스터", "이번 주 홍보 포스터 만들어줘"),
+        ("sales", "📈 매출 점검", "매출 어때?"),
     ]
     selected_query = None
+    selected_kind = None
+    pending_req = st.session_state.pop("pending_quick_query", None)
+    if isinstance(pending_req, tuple) and len(pending_req) == 2:
+        selected_kind, selected_query = pending_req
+        st.session_state["active_quick"] = selected_kind
+
+    active_quick = st.session_state.get("active_quick")
     r1 = st.columns(2)
     r2 = st.columns(2)
-    for col, (btn_label, query_text) in zip([r1[0], r1[1], r2[0], r2[1]], quick_buttons):
-        if col.button(btn_label, width="stretch"):
+    for col, (btn_id, btn_label, query_text) in zip([r1[0], r1[1], r2[0], r2[1]], quick_buttons):
+        btn_type = "primary" if active_quick == btn_id else "secondary"
+        if col.button(
+            btn_label,
+            type=btn_type,
+            width="stretch",
+            key=f"quick_btn_{btn_id}",
+            on_click=_set_active_quick,
+            args=(btn_id,),
+        ):
             selected_query = query_text
+            selected_kind = btn_id
 
     with st.expander("✏️ 직접 요청하기"):
         direct_q = st.text_input(
@@ -403,8 +426,20 @@ if page == "home":
             placeholder="예: 이번 주말 매출 분석하고 발주 제안해줘",
             label_visibility="collapsed",
         )
-        if st.button("실행", type="primary", width="stretch") and direct_q.strip():
+        direct_type = "primary" if active_quick == "direct" else "secondary"
+        if (
+            st.button(
+                "실행",
+                type=direct_type,
+                width="stretch",
+                key="quick_btn_direct",
+                on_click=_set_active_quick,
+                args=("direct",),
+            )
+            and direct_q.strip()
+        ):
             selected_query = direct_q.strip()
+            selected_kind = "direct"
 
     if selected_query:
         final_state = None
@@ -446,6 +481,7 @@ if page == "home":
 
         if final_state:
             st.session_state["last_office_state"] = final_state
+            st.session_state["last_request_kind"] = selected_kind or "direct"
             st.session_state["order_run_id"] = st.session_state.get("order_run_id", 0) + 1
             st.session_state["custom_order_items"] = []
             st.session_state.pop("blog_full", None)
@@ -470,10 +506,26 @@ if page == "home":
             summary_html = "<br>".join(_html_safe(ln) for ln in summary_text.splitlines() if ln.strip())
             render_section_card("요약", f'<div style="line-height:1.6;">{summary_html}</div>', tone="gold")
 
-        # ③ 📦 발주 제안 + 재고 체크 + 최종 주문표
+        # ③ 📦 발주 제안 + 재고 체크 + 최종 주문표 (주말 준비는 요약 카드 1개 + 포스터 버튼만)
+        is_weekend_summary = st.session_state.get("last_request_kind") == "weekend"
         order_table = parts.get("order_table")
         order_meta = parts.get("order_meta")
-        if order_table is not None and order_meta is not None:
+        if order_table is not None and order_meta is not None and is_weekend_summary:
+            tc = order_meta.get("total_cost")
+            tc_display = f"{tc:,}원" if tc is not None else "-"
+            top3 = " · ".join(f"{r['품목']} ×{r['수량']}" for r in order_table[:3])
+            extra_cnt = f" 외 {len(order_table) - 3}건" if len(order_table) > 3 else ""
+            render_section_card(
+                "📦 발주 요약",
+                f'<div class="ao-card-value">{tc_display}</div>'
+                f'<div style="margin-top:6px;font-size:14px;color:#1B2A41;">{html.escape(top3 + extra_cnt)}</div>'
+                f'<div class="ao-card-sub" style="margin-top:8px;">자세히는 📦 발주 준비에서 재고 체크와 발주 문자를 확인하세요.</div>',
+            )
+            if "image" not in results:
+                if st.button("🖼️ 포스터 만들기", key="weekend_make_poster_btn", width="stretch"):
+                    st.session_state["pending_quick_query"] = ("poster", "이번 주 홍보 포스터 만들어줘")
+                    st.rerun()
+        elif order_table is not None and order_meta is not None:
             run_id = st.session_state.get("order_run_id", 0)
             odata_raw = (results.get("order") or {}).get("data") or {}
             raw_order_items = (odata_raw.get("plan") or {}).get("items") or []
@@ -1101,6 +1153,8 @@ elif page == "settings":
                 for k in (
                     "last_office_state",
                     "last_office_log",
+                    "last_request_kind",
+                    "active_quick",
                     "custom_order_items",
                     "blog_full",
                     "poster_v",
