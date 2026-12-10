@@ -24,8 +24,24 @@ import matplotlib.pyplot as plt  # noqa: E402
 plt.rcParams["font.family"] = "Malgun Gothic"
 plt.rcParams["axes.unicode_minus"] = False
 
-# 순살닭 매입 품목명은 사장님 확인 후 채움 (비어 있으면 보류 안내만 출력)
-BONELESS_KEYWORDS: List[str] = []
+# 순살닭 매입 키워드 (정규화 후 비교, 거래처 필터 없음)
+BONELESS_KEYWORDS: List[str] = ["닭다리살", "닭정육", "다리살"]
+BONELESS_EXCLUDES: Tuple[str, ...] = ("돈까스", "가라아게", "뼈", "통다리", "북채", "윙", "봉")
+
+_KG_MULTI_PAT = re.compile(r"(\d+(?:\.\d+)?)\s*kg\s*[*xX×]\s*(\d+)", re.IGNORECASE)
+_KG_SINGLE_PAT = re.compile(r"(\d+(?:\.\d+)?)\s*kg", re.IGNORECASE)
+
+
+def parse_kg_per_unit(name: str, qty_raw: object = None, unit_val: object = None) -> float | None:
+    """품목명·quantity_raw·unit에서 단위당 kg 용량을 추출한다. 없으면 None."""
+    text = f"{name or ''} {qty_raw or ''} {unit_val or ''}"
+    m_mul = _KG_MULTI_PAT.search(text)
+    if m_mul:
+        return float(m_mul.group(1)) * float(m_mul.group(2))
+    m_one = _KG_SINGLE_PAT.search(text)
+    if m_one:
+        return float(m_one.group(1))
+    return None
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 CSV_OUT_DIR = ROOT_DIR / "outputs" / "analysis_6m"
@@ -229,11 +245,14 @@ def main() -> None:
             ]["name"].unique().tolist()
             excluded_log["빙수(매입 제외 — 팥은 보조표 분리)"] = bingsu_pur_excluded
 
-            # 순살: 돈까스·가라아게 제외 기록
+            # 순살: 오매칭(돈까스·가라아게·뼈 부위) 제외 기록
             boneless_pur_excluded = pi_df[
-                pi_df["norm_name"].apply(lambda s: any(k in s for k in ("순살", "냉동닭")) and any(x in s for x in ("돈까스", "가라아게")))
+                pi_df["norm_name"].apply(
+                    lambda s: (any(k in s for k in ("순살", "냉동닭", "닭다리살", "닭정육", "다리살")))
+                    and any(x in s for x in BONELESS_EXCLUDES)
+                )
             ]["name"].unique().tolist()
-            excluded_log["순살(오매칭 매입 제외)"] = boneless_pur_excluded
+            excluded_log["순살(오매칭/뼈 부위 매입 제외)"] = boneless_pur_excluded
 
             # 감자튀김: 전분 제외 기록
             fries_pur_excluded = pi_df[
@@ -348,18 +367,118 @@ def main() -> None:
             print(f"    - 매칭 매입: {pat_pur.groupby('name')['quantity'].sum().to_dict()}")
             print(f"    - 26주 팥빙수 판매 {int(pat_sales)}개 ÷ 팥 매입 {pat_qty:g}팩 = 1팩(3kg)당 {pat_yield:.2f}개")
 
-            # ── 순살 보류 안내 ──
+            # ── 순살 치킨 (닭다리살·닭정육·다리살, 거래처 필터 없음, kg 환산) ──
             print("\n  [순살 치킨]")
+            bl_menu = ms_df[ms_df["norm_name"].apply(lambda s: "순살" in s)].copy()
+            bl_sales_tot = float(bl_menu["quantity"].sum())
+            bl_rows_count = 0
             if not BONELESS_KEYWORDS:
-                print("    - 순살 품목명 확인 필요 (BONELESS_KEYWORDS 미설정, 돈까스·가라아게 오매칭 제외 완료)")
+                print("    - 순살 품목명 확인 필요 (BONELESS_KEYWORDS 미설정)")
             else:
-                bl_sub = pi_df[
+                norm_kws = [norm_text(k) for k in BONELESS_KEYWORDS]
+                bl_pur = pi_df[
                     pi_df["norm_name"].apply(
-                        lambda s: any(norm_text(k) in s for k in BONELESS_KEYWORDS)
-                        and not any(x in s for x in ("돈까스", "가라아게"))
+                        lambda s: any(kw in s for kw in norm_kws)
+                        and not any(ex in s for ex in BONELESS_EXCLUDES)
                     )
+                ].copy()
+                bl_rows_count = len(bl_pur)
+                print(f"    - 매칭 메뉴 (합계 {int(bl_sales_tot)}개): {bl_menu.groupby('name')['quantity'].sum().to_dict()}")
+                print(f"    - 매칭 매입 행 수: {bl_rows_count}건")
+                if bl_pur.empty:
+                    print("    - 매칭된 순살 매입 품목 없음")
+                else:
+                    bl_pur["unit_kg"] = [
+                        parse_kg_per_unit(nm, qr, u)
+                        for nm, qr, u in zip(bl_pur["name"], bl_pur["quantity_raw"], bl_pur["unit"])
+                    ]
+                    bl_pur["total_kg"] = np.where(
+                        bl_pur["unit_kg"].notna(),
+                        bl_pur["unit_kg"] * bl_pur["quantity"],
+                        np.nan,
+                    )
+                    print("    - 매칭된 순살 매입 전체 목록 (날짜 / 거래처 / 품목명 / quantity / quantity_raw / kg):")
+                    for _, r in bl_pur.iterrows():
+                        kg_str = f"{r['total_kg']:.2f}kg (단위 {r['unit_kg']:g}kg)" if pd.notna(r["total_kg"]) else "kg 미상"
+                        print(
+                            f"      * {r['date'].date()} | {r['vendor']} | {r['name']} | "
+                            f"qty={r['quantity']:g} | raw={r['quantity_raw']!r} | {kg_str}"
+                        )
+                    known_kg_df = bl_pur[bl_pur["total_kg"].notna()]
+                    unknown_kg_df = bl_pur[bl_pur["total_kg"].isna()]
+                    tot_bl_kg = float(known_kg_df["total_kg"].sum())
+                    kg_per_serving = (tot_bl_kg / bl_sales_tot) if (bl_sales_tot > 0 and tot_bl_kg > 0) else float("nan")
+                    diff_bl = ((kg_per_serving - 0.4) / 0.4 * 100.0) if pd.notna(kg_per_serving) else float("nan")
+                    packs_2kg = tot_bl_kg / 2.0
+                    servings_per_2kg = (bl_sales_tot / packs_2kg) if packs_2kg > 0 else float("nan")
+                    print(
+                        f"    - kg 합계(표기 확인 {len(known_kg_df)}건): {tot_bl_kg:.2f}kg "
+                        f"(kg 미상 별도 {len(unknown_kg_df)}건 제외)"
+                    )
+                    if pd.notna(kg_per_serving):
+                        print(
+                            f"    - 순살 판매 1개당 kg: {kg_per_serving:.3f}kg (사장님 정답 0.4kg, 차이 {diff_bl:+.1f}%) | "
+                            f"2kg 1팩당 {servings_per_2kg:.2f}인분 (정답 5인분)"
+                        )
+                    # 순살이 매입 10건 이상 + kg 환산 가능하면 PPT 그래프 막대 추가
+                    if len(known_kg_df) >= 10 and pd.notna(servings_per_2kg):
+                        answer_rows.append(
+                            {
+                                "묶음": "순살 치킨",
+                                "매입 단위": "닭다리살 2kg 1팩",
+                                "26주판매": int(bl_sales_tot),
+                                "26주매입": round(packs_2kg, 1),
+                                "데이터(누적)": round(servings_per_2kg, 2),
+                                "사장님 정답": 5.0,
+                                "차이(%)": round((servings_per_2kg - 5.0) / 5.0 * 100.0, 1),
+                                "8주평균": None,
+                                "12주평균": None,
+                                "CV_8주": None,
+                                "CV_12주": None,
+                                "해석": "로스·시식·재고 남음 포함" if servings_per_2kg < 5.0 else "정답 이상",
+                            }
+                        )
+
+            # ── 황소축산 묶음 2개 (쌈스테이크, 차돌양지쌀국수 — 정답은 아직 없음) ──
+            print("\n" + "=" * 76)
+            print("[작업 2-추가] 황소축산 묶음 2개 (정답: 사장님 확인 필요)")
+            print("=" * 76)
+            hs_specs = [
+                ("쌈스테이크", lambda s: "쌈스테이" in s, lambda s: "쌈스테이" in s),
+                ("차돌양지쌀국수", lambda s: "차돌양지쌀국수" in s, lambda s: "차돌양지" in s),
+            ]
+            for hs_label, m_pred, p_pred in hs_specs:
+                hm = ms_df[ms_df["norm_name"].apply(m_pred)]
+                hp = pi_df[
+                    pi_df["vendor"].str.contains("황소축산", na=False)
+                    & pi_df["norm_name"].apply(p_pred)
+                ].copy()
+                m_cnt = int(hm["quantity"].sum())
+                p_rows = len(hp)
+                p_qty = float(hp["quantity"].sum())
+                hp["unit_kg"] = [
+                    parse_kg_per_unit(nm, qr, u)
+                    for nm, qr, u in zip(hp["name"], hp["quantity_raw"], hp["unit"])
                 ]
-                print(f"    - 매칭 매입: {bl_sub.groupby('name')['quantity'].sum().to_dict()}")
+                known_kg = hp[hp["unit_kg"].notna()]
+                kg_sum = float((known_kg["unit_kg"] * known_kg["quantity"]).sum()) if not known_kg.empty else 0.0
+                per_unit = (m_cnt / p_qty) if p_qty > 0 else float("nan")
+                per_kg = (m_cnt / kg_sum) if kg_sum > 0 else float("nan")
+                raw_vals = hp["quantity_raw"].unique().tolist()
+                kg_vals = hp["unit_kg"].dropna().unique().tolist()
+                print(f"\n  [{hs_label}]")
+                print(f"    - 매칭 메뉴 (판매 {m_cnt}개): {hm.groupby('name')['quantity'].sum().to_dict()}")
+                print(
+                    f"    - 매입(황소축산): {p_rows}건 | 합계 수량 {p_qty:g} | "
+                    f"quantity_raw={raw_vals} | kg표기={kg_vals if kg_vals else '없음'}"
+                )
+                print(f"    - 매입 품목 상세: {hp.groupby('name')['quantity'].sum().to_dict()}")
+                if pd.notna(per_kg):
+                    print(f"    - 매입 1kg당 판매: {per_kg:.2f}개 (1단위당 {per_unit:.2f}개) | 사장님 정답: 사장님 확인 필요")
+                elif pd.notna(per_unit):
+                    print(f"    - 매입 1단위당 판매: {per_unit:.2f}개 | 사장님 정답: 사장님 확인 필요")
+                else:
+                    print("    - 매입 수량 없음 | 사장님 정답: 사장님 확인 필요")
 
             # ── 감자튀김: CSV만 유지, 보고 표에서는 제외 ──
             fr_m = ms_df[ms_df["norm_name"].apply(lambda s: any(k in s for k in ("감자", "후렌치", "프라이")))].copy()

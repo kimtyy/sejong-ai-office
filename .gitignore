@@ -9,4 +9,5 @@ store_info/store_*
 !store_info/store_config.json
 .streamlit/secrets.toml
 analysis/output/*.csv
+analysis/output/*.png
 !analysis/output/chart_6m_answer_check.png
