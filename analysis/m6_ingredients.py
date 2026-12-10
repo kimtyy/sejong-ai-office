@@ -445,18 +445,46 @@ def main() -> None:
             mandu_shared_note = f"다른 메뉴 공용 가능({', '.join(other_mandu_menus)})" if other_mandu_menus else ""
 
             sub_specs: List[Tuple[str, str, int, Callable[[pd.Series], bool], str]] = [
-                # 과일빙수 부재료
-                ("과일빙수", "냉동딸기", fruit_bingsu_sales, lambda r: "딸기" in r["norm_name"], ""),
-                ("과일빙수", "냉동망고", fruit_bingsu_sales, lambda r: "망고" in r["norm_name"], ""),
-                ("과일빙수", "냉동블루베리", fruit_bingsu_sales, lambda r: "블루베리" in r["norm_name"], ""),
+                # 과일빙수 부재료 (영문 품목명 포함, 청솔 스무디·칵테일얼음/피넛 제외)
+                (
+                    "과일빙수",
+                    "냉동딸기",
+                    fruit_bingsu_sales,
+                    lambda r: any(k in r["norm_name"] for k in ("딸기", "strawberry", "strawb"))
+                    and not any(x in r["norm_name"] for x in ("스무디", "청솔", "철솔")),
+                    "",
+                ),
+                (
+                    "과일빙수",
+                    "냉동망고",
+                    fruit_bingsu_sales,
+                    lambda r: any(k in r["norm_name"] for k in ("망고", "mango"))
+                    and not any(x in r["norm_name"] for x in ("스무디", "청솔", "철솔")),
+                    "",
+                ),
+                (
+                    "과일빙수",
+                    "냉동블루베리",
+                    fruit_bingsu_sales,
+                    lambda r: any(k in r["norm_name"] for k in ("블루베리", "blueberry", "blueberr", "berry"))
+                    and not any(x in r["norm_name"] for x in ("스무디", "청솔", "철솔", "딸기", "strawberry", "strawb")),
+                    "",
+                ),
                 (
                     "과일빙수",
                     "후르츠칵테일",
                     fruit_bingsu_sales,
-                    lambda r: "후르츠칵테일" in r["norm_name"] or "칵테일" in r["norm_name"],
+                    lambda r: any(k in r["norm_name"] for k in ("후르츠칵테일", "후르즈칵테일", "푸르츠칵테일", "후루츠칵테일", "칵테일"))
+                    and not any(x in r["norm_name"] for x in ("얼음", "피넛")),
                     "",
                 ),
-                ("과일빙수", "키위", fruit_bingsu_sales, lambda r: "키위" in r["norm_name"], ""),
+                (
+                    "과일빙수",
+                    "키위",
+                    fruit_bingsu_sales,
+                    lambda r: any(k in r["norm_name"] for k in ("키위", "kiwi")),
+                    "",
+                ),
                 ("과일빙수", "베트남연유", fruit_bingsu_sales, lambda r: "연유" in r["norm_name"], "과일빙수 부재료"),
                 # 오레오빙수 부재료
                 ("오레오빙수", "오레오오즈", oreo_bingsu_sales, lambda r: "오레오" in r["norm_name"], ""),
@@ -566,9 +594,128 @@ def main() -> None:
             for ln in sub_match_details:
                 print(ln)
 
-            # ── 작업 3: 6개 재료 정답 비교 그래프 생성 ──
-            make_ppt_chart_6items(answer_rows, PPT_CHART_PATH)
-            print(f"\n[작업 3] 6개 재료 PPT 그래프 저장 완료 -> {PPT_CHART_PATH}")
+            # ── 6-M5 작업 1: 코스트코 26주 전체 품목 목록 (금액 제외) ──
+            print("\n" + "=" * 80)
+            print("[6-M5 작업 1] 코스트코 최근 26주 전체 품목 목록 (금액 제외)")
+            print("=" * 80)
+            costco_df = pi_df[pi_df["vendor"].str.contains("코스트코", na=False)]
+            costco_agg = (
+                costco_df.groupby("name", as_index=False)
+                .agg(건수=("date", "count"), 수량합=("quantity", "sum"))
+                .sort_values(["건수", "수량합"], ascending=[False, False])
+            )
+            print(costco_agg.to_string(index=False))
+
+            # ── 6-M5 작업 2: 감자튀김 (표 A, B, C + 매칭 전체 목록) ──
+            print("\n" + "=" * 80)
+            print("[6-M5 작업 2] 감자튀김 분석 (표 A·B·C, 정답: 사장님 확인 필요)")
+            print("=" * 80)
+            fries_kws = (
+                "슈스트링",
+                "크링클",
+                "웨지",
+                "반달",
+                "테이터",
+                "맥케인",
+                "심플로트",
+                "램웨스턴",
+                "shoestring",
+                "crinkle",
+                "wedge",
+                "tater",
+                "fries",
+            )
+            fries_df = pi_df[
+                pi_df["norm_name"].apply(
+                    lambda s: any(k in s for k in fries_kws)
+                    and ("전분" not in s)
+                    and s not in ("p감자", "감자k")
+                )
+            ].copy()
+
+            fries_menu_sales = int(ms_df[ms_df["norm_name"].apply(lambda s: "감자튀김" in s)]["quantity"].sum())
+            bone_chk_sales = int(
+                ms_df[
+                    ms_df["norm_name"].apply(
+                        lambda s: ("치킨" in s or "반반" in s) and not any(x in s for x in ("순살", "피자", "폴드"))
+                    )
+                ]["quantity"].sum()
+            )
+            sausage_m = ms_df[ms_df["norm_name"].apply(lambda s: "소세지" in s or "소시지" in s)]
+            sausage_sales = int(sausage_m["quantity"].sum())
+            print(
+                f"  - 판매 수 (26주): 모듬감자튀김={fries_menu_sales}개, 뼈 치킨 4종={bone_chk_sales}개, "
+                f"모듬소세지={sausage_sales}개 ({sausage_m.groupby('name')['quantity'].sum().to_dict()})"
+            )
+
+            if fries_df.empty:
+                print("  - 매칭된 감자튀김 매입 품목 없음")
+            else:
+                fries_df["is_shoestring"] = fries_df["norm_name"].apply(
+                    lambda s: "슈스트링" in s or "shoestring" in s
+                )
+                fries_df["unit_kg"] = [
+                    parse_kg_per_unit(nm, qr, u)
+                    for nm, qr, u in zip(fries_df["name"], fries_df["quantity_raw"], fries_df["unit"])
+                ]
+                fries_df["total_kg"] = np.where(
+                    fries_df["unit_kg"].notna(),
+                    fries_df["unit_kg"] * fries_df["quantity"],
+                    np.nan,
+                )
+
+                print(f"  - 매칭 매입 전체 목록 ({len(fries_df)}건):")
+                for _, r in fries_df.iterrows():
+                    kind = "슈스트링" if r["is_shoestring"] else "기타3종"
+                    kg_str = f"{r['total_kg']:.2f}kg (단위 {r['unit_kg']:g}kg)" if pd.notna(r["total_kg"]) else "kg 미상"
+                    print(
+                        f"    * {r['date'].date()} | {r['vendor']} | {r['name']} | "
+                        f"qty={r['quantity']:g} | raw={r['quantity_raw']!r} | {kind} | {kg_str}"
+                    )
+
+                other3_known = fries_df[(~fries_df["is_shoestring"]) & fries_df["total_kg"].notna()]
+                other3_unk = fries_df[(~fries_df["is_shoestring"]) & fries_df["total_kg"].isna()]
+                shoe_known = fries_df[fries_df["is_shoestring"] & fries_df["total_kg"].notna()]
+                shoe_unk = fries_df[fries_df["is_shoestring"] & fries_df["total_kg"].isna()]
+
+                kg_other3 = float(other3_known["total_kg"].sum())
+                kg_shoe = float(shoe_known["total_kg"].sum())
+                kg_all4 = kg_other3 + kg_shoe
+                shared_denom = fries_menu_sales + bone_chk_sales + sausage_sales
+
+                fries_tables = [
+                    {
+                        "구분": "표 A (슈스트링 제외 3종)",
+                        "kg합계(확인건수)": f"{kg_other3:.2f}kg ({len(other3_known)}건, 미상 {len(other3_unk)}건)",
+                        "분모(판매수)": f"모듬감자튀김 {fries_menu_sales}개",
+                        "1개(접시)당 g": f"{kg_other3 * 1000 / fries_menu_sales:.1f}g" if (fries_menu_sales and kg_other3 > 0) else "산출불가(kg 미상)",
+                        "정답": "사장님 확인 필요",
+                        "비고": "",
+                    },
+                    {
+                        "구분": "표 B (슈스트링 공용)",
+                        "kg합계(확인건수)": f"{kg_shoe:.2f}kg ({len(shoe_known)}건, 미상 {len(shoe_unk)}건)",
+                        "분모(판매수)": f"감튀+뼈치킨+소세지 {shared_denom}개",
+                        "1개(접시)당 g": f"{kg_shoe * 1000 / shared_denom:.1f}g" if (shared_denom and kg_shoe > 0) else "산출불가(kg 미상)",
+                        "정답": "사장님 확인 필요",
+                        "비고": "공용 재료",
+                    },
+                    {
+                        "구분": "표 C (참고: 4종 전체)",
+                        "kg합계(확인건수)": f"{kg_all4:.2f}kg ({len(other3_known) + len(shoe_known)}건, 미상 {len(other3_unk) + len(shoe_unk)}건)",
+                        "분모(판매수)": f"모듬감자튀김 {fries_menu_sales}개",
+                        "1개(접시)당 g": f"{kg_all4 * 1000 / fries_menu_sales:.1f}g" if (fries_menu_sales and kg_all4 > 0) else "산출불가(kg 미상)",
+                        "정답": "사장님 확인 필요",
+                        "비고": "공용분 섞여 과대 계산됨",
+                    },
+                ]
+                print("\n  [감자튀김 표 A·B·C]")
+                print(pd.DataFrame(fries_tables).to_string(index=False))
+
+            # ── 작업 3: 6개 재료 정답 비교 그래프 (--chart 옵션 시에만 재생성) ──
+            if "--chart" in sys.argv:
+                make_ppt_chart_6items(answer_rows, PPT_CHART_PATH)
+                print(f"\n[작업 3] 6개 재료 PPT 그래프 저장 완료 -> {PPT_CHART_PATH}")
 
 
 if __name__ == "__main__":
